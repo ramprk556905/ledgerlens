@@ -448,6 +448,101 @@ Example search response (abridged):
   `EMBEDDING_INDEX_TYPE`, `EMBEDDING_INDEX_LISTS`
 - `SEARCH_DEFAULT_LIMIT`, `SEARCH_MAX_LIMIT`, `SEARCH_MAX_QUERY_LENGTH`
 
+## Keyword Search
+
+Keyword (lexical) search runs independently from semantic search and does **not**
+require embeddings. It matches the exact words, phrases, years, and numbers in a
+query against the same text chunks and table summaries. Semantic search
+(`POST /api/v1/search`) and keyword search (`POST /api/v1/search/keyword`) are
+separate endpoints and their scores are never combined; hybrid scoring is a
+later phase.
+
+### PostgreSQL full-text search
+
+On PostgreSQL each searchable row has a persisted, generated `tsvector`
+`search_vector` column (backed by a GIN index). For text chunks the section
+title is weighted `A` and the searchable text `B`; for table summaries the
+structured searchable text (title, section, headers, row labels, and values) is
+weighted `A` and the narrative summary `B`. Because the columns are
+`GENERATED ALWAYS ... STORED`, PostgreSQL recomputes them automatically whenever
+the underlying text changes — including when chunks or summaries are
+regenerated — so the search vectors never go stale, with no triggers or
+application writes. Queries use `websearch_to_tsquery` and rank with
+`ts_rank_cd`; user input is always passed as a bound parameter and never
+concatenated into SQL. The text-search configuration is set by
+`KEYWORD_SEARCH_LANGUAGE` (default `english`).
+
+### SQLite (test-only) path
+
+The offline test suite runs on SQLite, which has no `tsvector` support. There
+the keyword path loads the structurally-filtered candidate rows and computes a
+deterministic token-overlap score in Python. This is a test-portability
+approximation only and is **not** equivalent to PostgreSQL full-text search.
+
+### Ranking
+
+The lexical score is `ts_rank_cd` (PostgreSQL) or token overlap (SQLite),
+normalized to `[0, 1]`, plus configurable bonuses for exact-phrase, exact-token,
+numeric, year, and title/section matches. No semantic similarity is involved.
+Each result reports its `matched_terms` and a `match_type` of `full_text`,
+`phrase`, `exact`, `numeric`, `year`, or `mixed`.
+
+### Filters and readiness
+
+Keyword search can be scoped to a single document and filtered by `page_number`,
+`section_title`, `result_types` (`text_chunk` and/or `table_summary`), and
+`minimum_score`. Results are capped by `top_k` (bounded by
+`KEYWORD_SEARCH_MAX_LIMIT`, defaulting to `KEYWORD_SEARCH_DEFAULT_LIMIT`).
+Document-scoped search requires only that the document exists
+(`DOCUMENT_NOT_FOUND`, 404); it does not require embeddings. Returning zero
+results is not an error.
+
+### Endpoint
+
+```http
+POST /api/v1/search/keyword
+```
+
+Example:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/search/keyword \
+  -H "Content-Type: application/json" \
+  -d '{"document_id":"DOCUMENT_UUID","query":"\"net income\" 2025","top_k":10}'
+```
+
+Example keyword-search response (abridged):
+
+```json
+{
+  "query": "\"net income\" 2025",
+  "search_type": "keyword",
+  "count": 1,
+  "results": [
+    {
+      "result_type": "text_chunk",
+      "source_id": "…",
+      "document_id": "…",
+      "page_number": 3,
+      "section_title": "Income Statement",
+      "content": "Net income increased in 2025…",
+      "score": 0.92,
+      "matched_terms": ["net income", "net", "income", "2025"],
+      "match_type": "mixed"
+    }
+  ]
+}
+```
+
+### Configuration variables
+
+- `KEYWORD_SEARCH_LANGUAGE`, `KEYWORD_SEARCH_MAX_QUERY_LENGTH`,
+  `KEYWORD_SEARCH_DEFAULT_LIMIT`, `KEYWORD_SEARCH_MAX_LIMIT`,
+  `KEYWORD_SEARCH_PREFIX_MATCHING`
+- `KEYWORD_SEARCH_EXACT_MATCH_BONUS`, `KEYWORD_SEARCH_PHRASE_MATCH_BONUS`,
+  `KEYWORD_SEARCH_NUMERIC_MATCH_BONUS`, `KEYWORD_SEARCH_YEAR_MATCH_BONUS`,
+  `KEYWORD_SEARCH_TITLE_MATCH_BONUS`
+
 ## Configuration
 
 All configuration is environment-driven. See `.env.example` for the complete

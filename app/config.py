@@ -6,6 +6,7 @@ hardcoded. Values are read from the process environment and an optional
 shared instance for dependency injection.
 """
 
+import re
 from functools import lru_cache
 
 from pydantic import Field, model_validator
@@ -110,6 +111,18 @@ class Settings(BaseSettings):
     search_max_limit: int = Field(default=50, ge=1)
     search_max_query_length: int = Field(default=1000, ge=1)
 
+    # Keyword (lexical full-text) search
+    keyword_search_language: str = "english"
+    keyword_search_max_query_length: int = Field(default=500, ge=1)
+    keyword_search_default_limit: int = Field(default=10, ge=1)
+    keyword_search_max_limit: int = Field(default=100, ge=1)
+    keyword_search_prefix_matching: bool = True
+    keyword_search_exact_match_bonus: float = Field(default=0.20, ge=0.0, le=1.0)
+    keyword_search_phrase_match_bonus: float = Field(default=0.15, ge=0.0, le=1.0)
+    keyword_search_numeric_match_bonus: float = Field(default=0.20, ge=0.0, le=1.0)
+    keyword_search_year_match_bonus: float = Field(default=0.15, ge=0.0, le=1.0)
+    keyword_search_title_match_bonus: float = Field(default=0.10, ge=0.0, le=1.0)
+
     @property
     def max_upload_size_bytes(self) -> int:
         """Return the maximum upload size expressed in bytes."""
@@ -142,6 +155,20 @@ class Settings(BaseSettings):
         """Ensure embedding and search configuration is internally consistent."""
         if self.search_default_limit > self.search_max_limit:
             raise ValueError("search_default_limit must be less than or equal to search_max_limit")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_keyword_search(self) -> "Settings":
+        """Ensure keyword-search configuration is internally consistent."""
+        if self.keyword_search_default_limit > self.keyword_search_max_limit:
+            raise ValueError(
+                "keyword_search_default_limit must be less than or equal to "
+                "keyword_search_max_limit"
+            )
+        if not re.fullmatch(r"[a-z_]+", self.keyword_search_language):
+            raise ValueError(
+                "keyword_search_language must contain only lowercase letters and underscores"
+            )
         return self
 
 

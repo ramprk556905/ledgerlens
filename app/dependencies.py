@@ -16,6 +16,7 @@ from app.services.document_service import DocumentService
 from app.services.embedding_client import build_embedding_client
 from app.services.embedding_service import EmbeddingService
 from app.services.ingestion_service import DocumentProcessingService
+from app.services.keyword_search_service import KeywordSearchService
 from app.services.llm_client import build_llm_client
 from app.services.semantic_search_service import SemanticSearchService
 from app.services.table_extraction_service import TableExtractionService
@@ -32,6 +33,7 @@ __all__ = [
     "get_table_summary_service",
     "get_embedding_service",
     "get_semantic_search_service",
+    "get_keyword_search_service",
 ]
 
 
@@ -101,3 +103,11 @@ async def get_semantic_search_service(
         settings=settings,
         embedding_client=build_embedding_client(settings),
     )
+
+
+async def get_keyword_search_service(
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> AsyncIterator[KeywordSearchService]:
+    """Provide a :class:`KeywordSearchService` bound to the request session."""
+    yield KeywordSearchService(session=session, settings=settings)
