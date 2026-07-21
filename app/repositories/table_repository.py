@@ -44,6 +44,14 @@ class TableRepository:
         stmt = select(Table).where(Table.id == table_id).options(selectinload(Table.page))
         return (await self.session.execute(stmt)).scalar_one_or_none()
 
+    async def get_many_by_ids(self, table_ids: list[UUID]) -> list[Table]:
+        """Return tables matching the given ids (bulk fetch, no N+1)."""
+        if not table_ids:
+            return []
+        stmt = select(Table).where(Table.id.in_(table_ids))
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
     async def list_all_by_document_id(self, document_id: UUID) -> list[Table]:
         """Return every table for a document ordered by page then table index."""
         stmt = (

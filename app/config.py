@@ -152,6 +152,22 @@ class Settings(BaseSettings):
     rerank_result_type_bonus: float = Field(default=0.10, ge=0.0, le=1.0)
     rerank_page_proximity_bonus: float = Field(default=0.05, ge=0.0, le=1.0)
 
+    # Question answering (grounded answer generation)
+    question_max_length: int = Field(default=2000, ge=1)
+    answer_retrieval_top_k: int = Field(default=8, ge=1)
+    answer_max_retrieval_top_k: int = Field(default=20, ge=1)
+    answer_context_max_tokens: int = Field(default=6000, gt=0)
+    answer_reserved_output_tokens: int = Field(default=1200, gt=0)
+    answer_max_evidence_items: int = Field(default=10, ge=1)
+    answer_max_table_rows: int = Field(default=100, ge=1)
+    answer_max_cell_length: int = Field(default=500, ge=1)
+    answer_provider: str = "openai"
+    answer_model: str = "gpt-4.1-mini"
+    answer_temperature: float = Field(default=0.0, ge=0.0, le=1.0)
+    answer_max_output_tokens: int = Field(default=1200, gt=0)
+    answer_request_timeout_seconds: float = Field(default=60.0, gt=0.0)
+    answer_max_retries: int = Field(default=2, ge=0)
+
     @property
     def max_upload_size_bytes(self) -> int:
         """Return the maximum upload size expressed in bytes."""
@@ -228,6 +244,19 @@ class Settings(BaseSettings):
         if self.rerank_search_default_limit > self.rerank_search_max_limit:
             raise ValueError(
                 "rerank_search_default_limit must be less than or equal to rerank_search_max_limit"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_question_answering(self) -> "Settings":
+        """Ensure question-answering configuration is internally consistent."""
+        if self.answer_retrieval_top_k > self.answer_max_retrieval_top_k:
+            raise ValueError(
+                "answer_retrieval_top_k must be less than or equal to answer_max_retrieval_top_k"
+            )
+        if self.answer_reserved_output_tokens >= self.answer_context_max_tokens:
+            raise ValueError(
+                "answer_reserved_output_tokens must be less than answer_context_max_tokens"
             )
         return self
 

@@ -54,6 +54,18 @@ class ParagraphRepository:
         )
         return (await self.session.execute(stmt)).scalar_one()
 
+    async def get_by_id(self, paragraph_id: UUID) -> Paragraph | None:
+        """Return a paragraph by its id, or ``None`` if not found."""
+        return await self.session.get(Paragraph, paragraph_id)
+
+    async def get_many_by_ids(self, paragraph_ids: list[UUID]) -> list[Paragraph]:
+        """Return paragraphs matching the given ids (bulk fetch, no N+1)."""
+        if not paragraph_ids:
+            return []
+        stmt = select(Paragraph).where(Paragraph.id.in_(paragraph_ids))
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
     async def delete_by_document_id(self, document_id: UUID) -> None:
         """Delete all paragraphs for a document (used when reprocessing)."""
         await self.session.execute(delete(Paragraph).where(Paragraph.document_id == document_id))

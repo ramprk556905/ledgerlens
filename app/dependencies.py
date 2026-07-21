@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
 from app.database.session import get_session
+from app.services.answer_client import build_answer_client
 from app.services.chunking_service import ChunkingService
 from app.services.document_service import DocumentService
 from app.services.embedding_client import build_embedding_client
@@ -20,6 +21,7 @@ from app.services.ingestion_service import DocumentProcessingService
 from app.services.keyword_search_service import KeywordSearchService
 from app.services.llm_client import build_llm_client
 from app.services.query_classifier import RuleBasedQueryClassifier
+from app.services.question_answering_service import QuestionAnsweringService
 from app.services.reranked_search_service import RerankedSearchService
 from app.services.reranking_service import ReRankingService
 from app.services.semantic_search_service import SemanticSearchService
@@ -40,6 +42,7 @@ __all__ = [
     "get_keyword_search_service",
     "get_hybrid_search_service",
     "get_reranked_search_service",
+    "get_question_answering_service",
 ]
 
 
@@ -154,4 +157,23 @@ async def get_reranked_search_service(
         hybrid_service=hybrid_service,
         classifier=RuleBasedQueryClassifier(),
         reranker=ReRankingService(settings),
+    )
+
+
+async def get_question_answering_service(
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+    reranked_service: RerankedSearchService = Depends(get_reranked_search_service),
+) -> AsyncIterator[QuestionAnsweringService]:
+    """Provide a :class:`QuestionAnsweringService` with an optional answer client.
+
+    The answer provider is built lazily and may be ``None`` when no API key is
+    configured, so app startup never requires answer-generation credentials; the
+    endpoint returns ``ANSWER_PROVIDER_UNAVAILABLE`` when called in that state.
+    """
+    yield QuestionAnsweringService(
+        session=session,
+        settings=settings,
+        reranked_service=reranked_service,
+        answer_client=build_answer_client(settings),
     )

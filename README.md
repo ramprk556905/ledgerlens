@@ -877,6 +877,139 @@ Example response (abridged):
   `RERANK_TITLE_MATCH_BONUS`, `RERANK_RESULT_TYPE_BONUS`,
   `RERANK_PAGE_PROXIMITY_BONUS`
 
+## Question Answering
+
+The question-answering pipeline produces a grounded, cited answer from a single
+document's evidence. Retrieval uses the Phase 10 reranked search; the selected
+small chunks are then **expanded to their complete source paragraphs and
+complete structured tables** before an answer is generated. The four search
+endpoints are unchanged.
+
+### Pipeline
+
+```text
+Question -> reranked retrieval -> evidence expansion (full paragraph / full table)
+        -> deduplication -> token-budgeted context -> answer provider
+        -> citation validation -> answer + citations
+```
+
+### Grounding rules
+
+The provider is instructed to answer only from the supplied evidence; never
+invent values; preserve every number, currency symbol, unit, date, percentage,
+decimal place, parenthesis, and negative sign; match table values to the correct
+row/column; cite each claim with a `[SOURCE n]` marker; show formulas (with cited
+inputs) for calculations; and, when evidence is insufficient, return the exact
+no-answer sentence. No investment/tax/legal advice is given.
+
+### Evidence expansion
+
+Retrieval works on small chunks, but the answer generator receives complete
+evidence. Each retrieved text chunk is expanded to its full `Paragraph`
+(`full_text`), and each retrieved table summary is expanded to its full `Table`
+(headers, rows, units/currency). Evidence is de-duplicated by paragraph id and
+table id — multiple chunks from one paragraph collapse to a single source — and
+sources are bulk-fetched to avoid N+1 queries. Every source is verified to belong
+to the requested document.
+
+### Context limits
+
+Evidence is assembled into `[SOURCE n]` blocks within a deterministic token
+budget (`ANSWER_CONTEXT_MAX_TOKENS` minus the system prompt, question, and
+`ANSWER_RESERVED_OUTPUT_TOKENS`). Evidence is added in re-rank order up to
+`ANSWER_MAX_EVIDENCE_ITEMS`; the lowest-ranked items are dropped first. Oversized
+paragraphs are truncated on whole-sentence boundaries (never mid-number); tables
+always keep their headers, prefer query-relevant rows, cap rows/cells
+(`ANSWER_MAX_TABLE_ROWS`, `ANSWER_MAX_CELL_LENGTH`), and show a
+`[Table truncated: X of Y rows included]` marker.
+
+### Provider configuration
+
+The answer provider is optional and built lazily: with no `OPENAI_API_KEY` (or
+an unsupported `ANSWER_PROVIDER`) the app still starts, and the endpoint returns
+`ANSWER_PROVIDER_UNAVAILABLE` (503) when called. Transient failures (timeouts,
+rate limits, 5xx) are retried up to `ANSWER_MAX_RETRIES`; authentication failures
+are not retried. Temperature defaults to `0` for deterministic answers.
+
+### Citations and no-answer
+
+Citations are validated against the built context: unknown, out-of-range, or
+wrong-document markers are dropped, duplicates collapse, and order follows first
+appearance. Paragraph citations use the paragraph id; table citations use the
+table id. When there is no evidence, the provider reports insufficient evidence,
+or it returns the exact fallback, the response is:
+
+```text
+The provided document does not contain enough information to answer this question.
+```
+
+with `citations: []` and `no_answer: true`. Confidence is a documented heuristic
+(`0.7 * mean top-evidence re-rank + 0.3 * citation coverage`), `0.0` for
+no-answer.
+
+### Endpoint
+
+```http
+POST /api/v1/questions
+```
+
+Example:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/questions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "document_id": "DOCUMENT_UUID",
+    "question": "How did revenue and net income change between 2024 and 2025?",
+    "top_k": 8
+  }'
+```
+
+Example response (abridged):
+
+```json
+{
+  "document_id": "…",
+  "question": "How did revenue and net income change between 2024 and 2025?",
+  "answer": "Revenue increased from $12.4B to $14.6B while net income rose from $2.1B to $2.8B [SOURCE 1].",
+  "query_type": "comparison",
+  "confidence": 0.88,
+  "citations": [
+    {
+      "source_type": "table",
+      "source_id": "…",
+      "page_number": 48,
+      "section_title": "Financial Statements",
+      "title": "Consolidated Statements of Operations",
+      "evidence_excerpt": "Consolidated Statements of Operations",
+      "source_marker": "SOURCE 1"
+    }
+  ],
+  "retrieval": { "candidate_count": 8, "evidence_count": 5 },
+  "no_answer": false
+}
+```
+
+### Current limitations
+
+- Single-document questions only; no multi-document or cross-company comparison.
+- No answer streaming, conversation memory, or chat history.
+- The application does not perform financial calculations for the user; it asks
+  the provider to show formulas with cited inputs and declines when inputs are
+  missing.
+- The offline token budget uses the deterministic word/punctuation tokenizer, an
+  approximation of provider tokenization.
+- Query logging is intentionally deferred (no `query_logs` table, no migration).
+
+### Configuration variables
+
+- `QUESTION_MAX_LENGTH`, `ANSWER_RETRIEVAL_TOP_K`, `ANSWER_MAX_RETRIEVAL_TOP_K`
+- `ANSWER_CONTEXT_MAX_TOKENS`, `ANSWER_RESERVED_OUTPUT_TOKENS`,
+  `ANSWER_MAX_EVIDENCE_ITEMS`, `ANSWER_MAX_TABLE_ROWS`, `ANSWER_MAX_CELL_LENGTH`
+- `ANSWER_PROVIDER`, `ANSWER_MODEL`, `ANSWER_TEMPERATURE`,
+  `ANSWER_MAX_OUTPUT_TOKENS`, `ANSWER_REQUEST_TIMEOUT_SECONDS`,
+  `ANSWER_MAX_RETRIES`
+
 ## Configuration
 
 All configuration is environment-driven. See `.env.example` for the complete
