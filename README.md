@@ -681,11 +681,12 @@ Example hybrid-search response (abridged):
 
 ### Current limitations
 
-- Query-type classification and advanced re-ranking (cross-encoder / LLM /
-  rule-based bonuses) are **deferred to a later phase**.
 - Hybrid search returns chunk and table-summary content only; it does not expand
   to full paragraphs or full tables and generates no answers.
 - The `rank` normalization mode is available but `min_max` is the tested default.
+- Query-aware classification and re-ranking are provided by the separate
+  `/search/reranked` endpoint (below); the hybrid endpoint itself uses fixed
+  configured weights.
 
 ### Configuration variables
 
@@ -696,6 +697,185 @@ Example hybrid-search response (abridged):
   `HYBRID_MIN_TABLE_RESULTS`
 - `HYBRID_SEARCH_MAX_QUERY_LENGTH`, `HYBRID_SEARCH_DEFAULT_LIMIT`,
   `HYBRID_SEARCH_MAX_LIMIT`
+
+## Reranked Search (Query Classification + Re-Ranking)
+
+Reranked search classifies the financial question, biases hybrid retrieval by
+query type, and re-ranks the candidates using deterministic financial-document
+signals. It returns the classification and an explainable per-result signal
+breakdown. The `/search`, `/search/keyword`, and `/search/hybrid` endpoints are
+unchanged. No answer is generated yet — this phase improves retrieval quality
+only.
+
+### Query types
+
+Queries are classified into one of: `narrative`, `table_lookup`, `comparison`,
+`calculation`, `trend`, `definition`, `risk_analysis`, `summary`.
+
+### Classification behavior
+
+A deterministic, rule-based classifier inspects extracted query features
+(years, numbers, percentages, currency values, financial terms, and intent
+markers). Rules are applied in a fixed priority so overlapping signals resolve
+predictably:
+
+```text
+calculation > comparison > trend > risk_analysis > summary > definition
+            > table_lookup > narrative
+```
+
+For example, "What was the percentage increase in revenue between 2024 and
+2025?" classifies as `calculation` (not comparison or table lookup), and
+"What is revenue in 2025?" classifies as `table_lookup` (a metric lookup, not a
+`definition`, even though it starts with "what is").
+
+### Rule-based confidence
+
+Confidence is a deterministic rule score in `[0, 1]` (not a calibrated
+probability): a matched primary indicator scores `0.85`, each supporting signal
+adds `0.05` up to `0.95`, and the `narrative` fallback is `0.5`.
+
+### Retrieval profiles
+
+Each query type maps to a central profile of effective `semantic / keyword`
+weights (normalized to sum to 1.0), a preferred result type, and whether the
+numeric-table bonus applies:
+
+| Query type | semantic | keyword | prefers |
+| --- | --- | --- | --- |
+| narrative | 0.70 | 0.30 | text_chunk |
+| table_lookup | 0.35 | 0.65 | table_summary |
+| comparison | 0.45 | 0.55 | table_summary |
+| calculation | 0.35 | 0.65 | table_summary |
+| trend | 0.60 | 0.40 | table_summary |
+| definition | 0.75 | 0.25 | text_chunk |
+| risk_analysis | 0.65 | 0.35 | text_chunk |
+| summary | 0.75 | 0.25 | text_chunk |
+
+### Re-ranking formula
+
+Candidates are oversampled from hybrid retrieval
+(`min(top_k * RERANK_CANDIDATE_MULTIPLIER, RERANK_MAX_CANDIDATES)`) and re-scored
+(clamped to `[0, 1]`):
+
+```text
+rerank_score =
+    hybrid_score * RERANK_HYBRID_BASE_WEIGHT
+    + exact_year_match
+    + financial_term_match
+    + numeric_table_bonus
+    + section_match
+    + title_match
+    + result_type_bonus
+    + page_proximity
+```
+
+Every bonus is configuration-driven. Exact-year and financial-term signals scale
+by the proportion of query years/terms found in the content, title, and section.
+The numeric-table bonus applies only to table summaries for numeric query types.
+The result-type bonus applies only when a result matches the profile's preferred
+type (the non-preferred type is never filtered out).
+
+### Ranking signals
+
+Each result carries an explainable `ranking_signals` object: `exact_year_match`,
+`financial_term_match`, `numeric_table_bonus`, `section_match`, `title_match`,
+`result_type_bonus`, `page_proximity`.
+
+### Page proximity
+
+Proximity is measured from the page of the top pre-rerank candidate: same page
+×1.0, one page away ×0.5, two pages away ×0.25, otherwise 0 — scaled by
+`RERANK_PAGE_PROXIMITY_BONUS`. It is skipped when page numbers are unavailable
+and is deliberately small so it never dominates content relevance.
+
+### Readiness
+
+Same as hybrid search: the document must exist (`DOCUMENT_NOT_FOUND`, 404) and
+its embeddings must be generated (`EMBEDDINGS_NOT_GENERATED`, 409). There is no
+silent keyword-only fallback, and no-result queries return an empty list.
+
+### Endpoint
+
+```http
+POST /api/v1/search/reranked
+```
+
+Example:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/search/reranked \
+  -H "Content-Type: application/json" \
+  -d '{
+    "document_id": "DOCUMENT_UUID",
+    "query": "Compare revenue and net income between 2024 and 2025",
+    "top_k": 10
+  }'
+```
+
+Example response (abridged):
+
+```json
+{
+  "query": "Compare revenue and net income between 2024 and 2025",
+  "search_type": "reranked",
+  "query_classification": {
+    "query_type": "comparison",
+    "confidence": 0.95,
+    "detected_years": [2024, 2025],
+    "detected_numbers": [],
+    "financial_terms": ["revenue", "net income"],
+    "requires_table": true,
+    "requires_calculation": false
+  },
+  "effective_weights": { "semantic": 0.45, "keyword": 0.55 },
+  "count": 1,
+  "results": [
+    {
+      "result_type": "table_summary",
+      "source_id": "…",
+      "page_number": 48,
+      "section_title": "Financial Statements",
+      "title": "Consolidated Statements of Operations",
+      "content": "The table compares revenue and net income…",
+      "semantic_score": 0.82,
+      "keyword_score": 0.96,
+      "hybrid_score": 0.9,
+      "rerank_score": 0.97,
+      "matched_terms": ["2024", "2025", "revenue", "net income"],
+      "match_type": "mixed",
+      "ranking_signals": {
+        "exact_year_match": 0.1,
+        "financial_term_match": 0.1,
+        "numeric_table_bonus": 0.15,
+        "section_match": 0.05,
+        "title_match": 0.05,
+        "result_type_bonus": 0.1,
+        "page_proximity": 0.0
+      }
+    }
+  ]
+}
+```
+
+### Current limitations
+
+- No answer is generated: this phase returns ranked evidence with classification
+  and ranking metadata only. Answer generation, context expansion, and citations
+  are deferred to a later phase.
+- Classification is deterministic and rule-based (no LLM); confidence is a rule
+  score, not a calibrated probability.
+
+### Configuration variables
+
+- `RERANK_SEARCH_MAX_QUERY_LENGTH`, `RERANK_SEARCH_DEFAULT_LIMIT`,
+  `RERANK_SEARCH_MAX_LIMIT`
+- `RERANK_CANDIDATE_MULTIPLIER`, `RERANK_MAX_CANDIDATES`
+- `RERANK_HYBRID_BASE_WEIGHT`
+- `RERANK_EXACT_YEAR_BONUS`, `RERANK_FINANCIAL_TERM_BONUS`,
+  `RERANK_NUMERIC_TABLE_BONUS`, `RERANK_SECTION_MATCH_BONUS`,
+  `RERANK_TITLE_MATCH_BONUS`, `RERANK_RESULT_TYPE_BONUS`,
+  `RERANK_PAGE_PROXIMITY_BONUS`
 
 ## Configuration
 

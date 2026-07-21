@@ -19,6 +19,9 @@ from app.services.hybrid_search_service import HybridSearchService
 from app.services.ingestion_service import DocumentProcessingService
 from app.services.keyword_search_service import KeywordSearchService
 from app.services.llm_client import build_llm_client
+from app.services.query_classifier import RuleBasedQueryClassifier
+from app.services.reranked_search_service import RerankedSearchService
+from app.services.reranking_service import ReRankingService
 from app.services.semantic_search_service import SemanticSearchService
 from app.services.table_extraction_service import TableExtractionService
 from app.services.table_summary_service import TableSummaryService
@@ -36,6 +39,7 @@ __all__ = [
     "get_semantic_search_service",
     "get_keyword_search_service",
     "get_hybrid_search_service",
+    "get_reranked_search_service",
 ]
 
 
@@ -131,4 +135,23 @@ async def get_hybrid_search_service(
         settings=settings,
         semantic_service=semantic_service,
         keyword_service=keyword_service,
+    )
+
+
+async def get_reranked_search_service(
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+    hybrid_service: HybridSearchService = Depends(get_hybrid_search_service),
+) -> AsyncIterator[RerankedSearchService]:
+    """Provide a :class:`RerankedSearchService` reusing the hybrid search service.
+
+    The rule-based classifier and re-ranker are lightweight, stateless, and need
+    no external clients, so app startup never requires API credentials.
+    """
+    yield RerankedSearchService(
+        session=session,
+        settings=settings,
+        hybrid_service=hybrid_service,
+        classifier=RuleBasedQueryClassifier(),
+        reranker=ReRankingService(settings),
     )

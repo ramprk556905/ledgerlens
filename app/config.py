@@ -137,6 +137,21 @@ class Settings(BaseSettings):
     hybrid_search_default_limit: int = Field(default=10, ge=1)
     hybrid_search_max_limit: int = Field(default=100, ge=1)
 
+    # Re-ranking (query classification + deterministic re-ranking)
+    rerank_search_max_query_length: int = Field(default=500, ge=1)
+    rerank_search_default_limit: int = Field(default=10, ge=1)
+    rerank_search_max_limit: int = Field(default=100, ge=1)
+    rerank_candidate_multiplier: int = Field(default=3, ge=1)
+    rerank_max_candidates: int = Field(default=100, gt=0)
+    rerank_hybrid_base_weight: float = Field(default=0.65, gt=0.0)
+    rerank_exact_year_bonus: float = Field(default=0.10, ge=0.0, le=1.0)
+    rerank_financial_term_bonus: float = Field(default=0.10, ge=0.0, le=1.0)
+    rerank_numeric_table_bonus: float = Field(default=0.15, ge=0.0, le=1.0)
+    rerank_section_match_bonus: float = Field(default=0.05, ge=0.0, le=1.0)
+    rerank_title_match_bonus: float = Field(default=0.05, ge=0.0, le=1.0)
+    rerank_result_type_bonus: float = Field(default=0.10, ge=0.0, le=1.0)
+    rerank_page_proximity_bonus: float = Field(default=0.05, ge=0.0, le=1.0)
+
     @property
     def max_upload_size_bytes(self) -> int:
         """Return the maximum upload size expressed in bytes."""
@@ -204,6 +219,15 @@ class Settings(BaseSettings):
         if self.hybrid_search_default_limit > self.hybrid_search_max_limit:
             raise ValueError(
                 "hybrid_search_default_limit must be less than or equal to hybrid_search_max_limit"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_reranking(self) -> "Settings":
+        """Ensure re-ranking configuration is internally consistent."""
+        if self.rerank_search_default_limit > self.rerank_search_max_limit:
+            raise ValueError(
+                "rerank_search_default_limit must be less than or equal to rerank_search_max_limit"
             )
         return self
 

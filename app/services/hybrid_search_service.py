@@ -86,8 +86,19 @@ class HybridSearchService:
         self.keyword = keyword_service
         self.documents = DocumentRepository(session)
 
-    async def search(self, request: HybridSearchQuery) -> HybridSearchOutcome:
+    async def search(
+        self,
+        request: HybridSearchQuery,
+        *,
+        semantic_weight_override: float | None = None,
+        keyword_weight_override: float | None = None,
+    ) -> HybridSearchOutcome:
         """Return fused, balanced hybrid results for a query.
+
+        ``semantic_weight_override`` / ``keyword_weight_override`` let an internal
+        caller (such as re-ranked search) supply query-type weights; they are
+        normalized to sum to 1.0. The public endpoint passes neither, so the
+        configured defaults are used and standalone behavior is unchanged.
 
         Raises:
             AppException: ``HYBRID_SEARCH_QUERY_EMPTY`` (400),
@@ -108,24 +119,112 @@ class HybridSearchService:
             top_k * self.settings.hybrid_candidate_multiplier,
             self.settings.hybrid_max_candidates_per_source,
         )
+        semantic_weight, keyword_weight = self._resolve_weights(
+            semantic_weight_override, keyword_weight_override
+        )
 
+        ordered = await self._retrieve_and_fuse(
+            query=query,
+            document_id=request.document_id,
+            page_number=request.page_number,
+            section_title=request.section_title,
+            requested_types=requested_types,
+            candidate_count=candidate_count,
+            semantic_weight=semantic_weight,
+            keyword_weight=keyword_weight,
+        )
+        thresholded = [c for c in ordered if c.hybrid_score >= minimum_score]
+        results = balance_candidates(
+            thresholded,
+            top_k=top_k,
+            requested_types=requested_types,
+            min_text=self.settings.hybrid_min_text_results,
+            min_table=self.settings.hybrid_min_table_results,
+            enabled=self.settings.hybrid_enable_result_balancing,
+        )
+
+        both_source = sum(1 for c in ordered if c.has_semantic and c.has_keyword)
+        logger.info(
+            "hybrid search completed",
+            extra={
+                "document_id": str(request.document_id),
+                "query_length": len(query),
+                "merged_candidate_count": len(ordered),
+                "both_source_match_count": both_source,
+                "text_result_count": sum(1 for c in results if c.result_type == TEXT_CHUNK),
+                "table_result_count": sum(1 for c in results if c.result_type == TABLE_SUMMARY),
+                "semantic_weight": semantic_weight,
+                "keyword_weight": keyword_weight,
+                "candidate_multiplier": self.settings.hybrid_candidate_multiplier,
+                "search_duration_ms": round((perf_counter() - started) * 1000, 2),
+            },
+        )
+        return HybridSearchOutcome(
+            results=results,
+            semantic_weight=semantic_weight,
+            keyword_weight=keyword_weight,
+        )
+
+    async def retrieve_candidates(
+        self,
+        *,
+        query: str,
+        document_id: UUID,
+        page_number: int | None,
+        section_title: str | None,
+        requested_types: set[str],
+        candidate_count: int,
+        semantic_weight: float,
+        keyword_weight: float,
+    ) -> list[HybridCandidate]:
+        """Return oversampled, fused, ordered candidates for re-ranking.
+
+        Applies the same document/embedding readiness checks as :meth:`search`
+        but skips the minimum-score threshold, balancing, and final ``top_k``
+        truncation so a downstream re-ranker can score the full candidate set.
+        Weights are used as given; the caller normalizes them.
+        """
+        await self._require_ready(document_id)
+        return await self._retrieve_and_fuse(
+            query=query,
+            document_id=document_id,
+            page_number=page_number,
+            section_title=section_title,
+            requested_types=requested_types,
+            candidate_count=candidate_count,
+            semantic_weight=semantic_weight,
+            keyword_weight=keyword_weight,
+        )
+
+    async def _retrieve_and_fuse(
+        self,
+        *,
+        query: str,
+        document_id: UUID,
+        page_number: int | None,
+        section_title: str | None,
+        requested_types: set[str],
+        candidate_count: int,
+        semantic_weight: float,
+        keyword_weight: float,
+    ) -> list[HybridCandidate]:
         # Sequential retrieval (shared AsyncSession must not run concurrently).
         semantic_hits = await self.semantic.search_documents(
             SearchQuery(
                 query=query,
-                document_id=request.document_id,
+                document_id=document_id,
                 content_type=(next(iter(requested_types)) if len(requested_types) == 1 else None),
-                page_number=request.page_number,
-                section_title=request.section_title,
+                page_number=page_number,
+                section_title=section_title,
             ),
             candidate_limit=candidate_count,
         )
         keyword_results = await self.keyword.search(
             KeywordSearchQuery(
                 query=query,
-                document_id=request.document_id,
-                page_number=request.page_number,
-                section_title=request.section_title,
+                document_id=document_id,
+                page_number=page_number,
+                section_title=section_title,
                 result_types=sorted(requested_types),
                 minimum_score=0.0,
             ),
@@ -141,7 +240,6 @@ class HybridSearchService:
             if result.result_type in requested_types
         ]
 
-        semantic_weight, keyword_weight = self.settings.effective_hybrid_weights
         candidates = fuse(
             semantic_components,
             keyword_components,
@@ -150,41 +248,32 @@ class HybridSearchService:
             normalization_mode=self.settings.hybrid_score_normalization,
             both_match_bonus=self.settings.hybrid_both_match_bonus,
         )
+        return order_candidates(candidates)
 
-        ordered = order_candidates(candidates)
-        thresholded = [c for c in ordered if c.hybrid_score >= minimum_score]
-        results = balance_candidates(
-            thresholded,
-            top_k=top_k,
-            requested_types=requested_types,
-            min_text=self.settings.hybrid_min_text_results,
-            min_table=self.settings.hybrid_min_table_results,
-            enabled=self.settings.hybrid_enable_result_balancing,
+    def _resolve_weights(
+        self, semantic_override: float | None, keyword_override: float | None
+    ) -> tuple[float, float]:
+        """Return effective ``(semantic, keyword)`` weights normalized to sum 1.0."""
+        if semantic_override is None and keyword_override is None:
+            return self.settings.effective_hybrid_weights
+        semantic = (
+            semantic_override
+            if semantic_override is not None
+            else self.settings.hybrid_semantic_weight
         )
-
-        both_source = sum(1 for c in candidates if c.has_semantic and c.has_keyword)
-        logger.info(
-            "hybrid search completed",
-            extra={
-                "document_id": str(request.document_id),
-                "query_length": len(query),
-                "semantic_candidate_count": len(semantic_components),
-                "keyword_candidate_count": len(keyword_components),
-                "merged_candidate_count": len(candidates),
-                "both_source_match_count": both_source,
-                "text_result_count": sum(1 for c in results if c.result_type == TEXT_CHUNK),
-                "table_result_count": sum(1 for c in results if c.result_type == TABLE_SUMMARY),
-                "semantic_weight": semantic_weight,
-                "keyword_weight": keyword_weight,
-                "candidate_multiplier": self.settings.hybrid_candidate_multiplier,
-                "search_duration_ms": round((perf_counter() - started) * 1000, 2),
-            },
+        keyword = (
+            keyword_override
+            if keyword_override is not None
+            else self.settings.hybrid_keyword_weight
         )
-        return HybridSearchOutcome(
-            results=results,
-            semantic_weight=semantic_weight,
-            keyword_weight=keyword_weight,
-        )
+        if semantic < 0 or keyword < 0 or semantic + keyword <= 0:
+            raise AppException(
+                code="INVALID_SEARCH_FILTER",
+                message="hybrid weight overrides must be non-negative and sum to more than 0.",
+                status_code=400,
+            )
+        total = semantic + keyword
+        return (semantic / total, keyword / total)
 
     def _validate_query(self, raw: str) -> str:
         query = raw.strip()
