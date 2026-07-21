@@ -304,8 +304,7 @@ table, the service falls back to a **deterministic template summary** built
 solely from the table's own data. This guarantees that every table has a
 hallucination-free summary and lets the feature run fully offline. The
 `source_model` field records which path produced each summary
-(`fallback_template` for the deterministic path). Embedding generation for
-summaries is deferred to a later phase.
+(`fallback_template` for the deterministic path).
 
 ### Re-generation and no-table behavior
 
@@ -345,10 +344,109 @@ Example summary response (abridged):
 
 ### Limitations
 
-- No embeddings or semantic search are created in this phase; the `search_text`
-  is prepared for future keyword and vector search.
 - When no language model is configured, summaries are structural (built from
   headers and row labels) rather than analytical.
+
+## Embeddings and Semantic Search
+
+Text chunks and table summaries are embedded into vectors and stored on their
+respective rows, enabling semantic (meaning-based) search across a document's
+narrative text and tables.
+
+### What is embedded
+
+- **Text chunks** are embedded from their `chunk_text`.
+- **Table summaries** are embedded from their `search_text` (title, section,
+  headers, row labels, selected values, and the generated summary), so a table
+  is retrievable by the concepts it describes.
+
+Embeddings are stored in a pgvector `vector` column on PostgreSQL. For the
+offline test suite (SQLite) the same column is stored as a JSON list and cosine
+similarity is computed in Python; this is a test-portability path only and is
+never used as a silent production fallback.
+
+### Pipeline
+
+1. Generation requires that chunking (`chunking_status == completed`) and table
+   summarization (`table_summary_status == completed`) are both complete;
+   otherwise the request is rejected with `DOCUMENT_NOT_CHUNKED` (409) or
+   `DOCUMENT_TABLES_NOT_SUMMARIZED` (409).
+2. Chunk texts and summary search texts are embedded in batches of
+   `EMBEDDING_BATCH_SIZE` (one provider call per batch). Only transient provider
+   failures are retried, up to `EMBEDDING_MAX_RETRIES`.
+3. Every returned vector is validated against `EMBEDDING_DIMENSION`; a mismatch
+   fails the run with `EMBEDDING_DIMENSION_MISMATCH`.
+4. All vectors are computed first, then assigned and committed in a single
+   transaction, so a document is never left partially embedded. Re-running
+   replaces existing embeddings atomically.
+
+When chunks or table summaries are regenerated, the document's embeddings are
+marked stale (`embedding_status` reset to `pending`) so they can be regenerated.
+
+### Embedding provider (optional)
+
+The embedding provider is optional and constructed lazily. When
+`OPENAI_API_KEY` is unset (or the provider is unsupported), embedding and search
+requests are rejected with `EMBEDDING_PROVIDER_UNAVAILABLE` (503) or
+`SEARCH_PROVIDER_UNAVAILABLE` (503) and the application still starts normally. No
+network client is created at import time.
+
+### Semantic search
+
+Search embeds the query with a single provider call and ranks text chunks and
+table summaries together by cosine similarity, returning results with full
+provenance (document, page, section, and source ids). Searches can be scoped to
+a single document and filtered by `content_type` (`text_chunk` or
+`table_summary`), `page_number`, and `section_title`. Results are capped by
+`top_k` (bounded by `SEARCH_MAX_LIMIT`, defaulting to `SEARCH_DEFAULT_LIMIT`).
+This phase performs pure semantic search only; it never falls back to keyword
+search.
+
+### Endpoints
+
+```http
+POST /api/v1/documents/{document_id}/embeddings/generate
+GET  /api/v1/documents/{document_id}/embeddings/status
+POST /api/v1/search
+```
+
+Example:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/documents/$ID/embeddings/generate
+curl "http://localhost:8000/api/v1/documents/$ID/embeddings/status"
+curl -X POST http://localhost:8000/api/v1/search \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "total revenue growth", "document_id": "'$ID'", "top_k": 5}'
+```
+
+Example search response (abridged):
+
+```json
+{
+  "query": "total revenue growth",
+  "count": 1,
+  "results": [
+    {
+      "result_type": "table_summary",
+      "id": "…",
+      "document_id": "…",
+      "page_number": 3,
+      "section_title": "Financials",
+      "score": 0.87,
+      "content": "This table, titled 'Income Statement'…",
+      "table_id": "…"
+    }
+  ]
+}
+```
+
+### Configuration variables
+
+- `EMBEDDING_BATCH_SIZE`, `EMBEDDING_REQUEST_TIMEOUT_SECONDS`,
+  `EMBEDDING_MAX_RETRIES`, `EMBEDDING_RETRY_BASE_DELAY_SECONDS`,
+  `EMBEDDING_INDEX_TYPE`, `EMBEDDING_INDEX_LISTS`
+- `SEARCH_DEFAULT_LIMIT`, `SEARCH_MAX_LIMIT`, `SEARCH_MAX_QUERY_LENGTH`
 
 ## Configuration
 

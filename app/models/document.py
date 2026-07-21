@@ -55,6 +55,15 @@ class TableSummaryStatus(StrEnum):
     FAILED = "failed"
 
 
+class EmbeddingStatus(StrEnum):
+    """Lifecycle status of a document's embedding-generation pipeline."""
+
+    PENDING = "pending"
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
 # Portable, CHECK-constrained enum (works on both PostgreSQL and SQLite).
 _processing_status_type = SAEnum(
     ProcessingStatus,
@@ -92,10 +101,34 @@ _table_summary_status_type = SAEnum(
     values_callable=lambda enum_cls: [member.value for member in enum_cls],
 )
 
+_embedding_status_type = SAEnum(
+    EmbeddingStatus,
+    name="embedding_status",
+    native_enum=False,
+    length=20,
+    create_constraint=True,
+    values_callable=lambda enum_cls: [member.value for member in enum_cls],
+)
+
 
 def _utcnow() -> datetime:
     """Return the current timezone-aware UTC timestamp."""
     return datetime.now(UTC)
+
+
+def reset_embedding_state(document: "Document") -> None:
+    """Mark a document's embeddings stale after its source content changed.
+
+    Called when chunks or table summaries are regenerated so previously
+    generated embeddings are not treated as current. Resets the lifecycle
+    status to ``PENDING`` and clears the recorded embedding metadata.
+    """
+    document.embedding_status = EmbeddingStatus.PENDING
+    document.embedding_error = None
+    document.embedding_count = 0
+    document.embedding_model = None
+    document.embedding_dimension = None
+    document.embeddings_generated_at = None
 
 
 class Document(Base):
@@ -157,6 +190,20 @@ class Document(Base):
     table_summary_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     table_summary_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     table_summaries_generated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    embedding_status: Mapped[EmbeddingStatus] = mapped_column(
+        _embedding_status_type,
+        nullable=False,
+        default=EmbeddingStatus.PENDING,
+        index=True,
+    )
+    embedding_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    embedding_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    embedding_model: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    embedding_dimension: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    embeddings_generated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
 

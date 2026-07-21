@@ -13,8 +13,11 @@ from app.config import Settings, get_settings
 from app.database.session import get_session
 from app.services.chunking_service import ChunkingService
 from app.services.document_service import DocumentService
+from app.services.embedding_client import build_embedding_client
+from app.services.embedding_service import EmbeddingService
 from app.services.ingestion_service import DocumentProcessingService
 from app.services.llm_client import build_llm_client
+from app.services.semantic_search_service import SemanticSearchService
 from app.services.table_extraction_service import TableExtractionService
 from app.services.table_summary_service import TableSummaryService
 
@@ -27,6 +30,8 @@ __all__ = [
     "get_chunking_service",
     "get_table_extraction_service",
     "get_table_summary_service",
+    "get_embedding_service",
+    "get_semantic_search_service",
 ]
 
 
@@ -71,4 +76,28 @@ async def get_table_summary_service(
         session=session,
         settings=settings,
         llm_client=build_llm_client(settings),
+    )
+
+
+async def get_embedding_service(
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> AsyncIterator[EmbeddingService]:
+    """Provide an :class:`EmbeddingService` with an optional embedding client."""
+    yield EmbeddingService(
+        session=session,
+        settings=settings,
+        embedding_client=build_embedding_client(settings),
+    )
+
+
+async def get_semantic_search_service(
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> AsyncIterator[SemanticSearchService]:
+    """Provide a :class:`SemanticSearchService` with an optional embedding client."""
+    yield SemanticSearchService(
+        session=session,
+        settings=settings,
+        embedding_client=build_embedding_client(settings),
     )

@@ -57,6 +57,12 @@ class Settings(BaseSettings):
     embedding_provider: str = "openai"
     embedding_model: str = "text-embedding-3-small"
     embedding_dimension: int = 1536
+    embedding_batch_size: int = Field(default=64, ge=1, le=2048)
+    embedding_request_timeout_seconds: float = Field(default=30.0, gt=0.0)
+    embedding_max_retries: int = Field(default=3, ge=0, le=10)
+    embedding_retry_base_delay_seconds: float = Field(default=0.0, ge=0.0)
+    embedding_index_type: str = "ivfflat"
+    embedding_index_lists: int = Field(default=100, ge=1)
 
     # LLM
     llm_provider: str = "openai"
@@ -99,6 +105,11 @@ class Settings(BaseSettings):
     search_top_k_tables: int = 5
     rerank_top_k: int = 8
 
+    # Semantic search
+    search_default_limit: int = Field(default=10, ge=1)
+    search_max_limit: int = Field(default=50, ge=1)
+    search_max_query_length: int = Field(default=1000, ge=1)
+
     @property
     def max_upload_size_bytes(self) -> int:
         """Return the maximum upload size expressed in bytes."""
@@ -124,6 +135,13 @@ class Settings(BaseSettings):
             raise ValueError("table_max_rows must be greater than or equal to table_min_rows")
         if self.table_max_columns < self.table_min_columns:
             raise ValueError("table_max_columns must be greater than or equal to table_min_columns")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_embeddings_and_search(self) -> "Settings":
+        """Ensure embedding and search configuration is internally consistent."""
+        if self.search_default_limit > self.search_max_limit:
+            raise ValueError("search_default_limit must be less than or equal to search_max_limit")
         return self
 
 

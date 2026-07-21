@@ -51,6 +51,27 @@ class TextChunkRepository:
         )
         return (await self.session.execute(stmt)).scalar_one_or_none()
 
+    async def list_all_by_document_id(self, document_id: UUID) -> list[TextChunk]:
+        """Return every chunk for a document ordered deterministically.
+
+        Used by the embedding pipeline to embed all of a document's chunks. The
+        associated :class:`Page` is eagerly loaded for downstream provenance.
+        """
+        stmt = (
+            select(TextChunk)
+            .join(Paragraph, TextChunk.paragraph_id == Paragraph.id)
+            .join(Page, TextChunk.page_id == Page.id)
+            .where(TextChunk.document_id == document_id)
+            .order_by(
+                Page.page_number.asc(),
+                Paragraph.paragraph_index.asc(),
+                TextChunk.chunk_index.asc(),
+            )
+            .options(selectinload(TextChunk.page))
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
     async def list_by_document_id(
         self,
         document_id: UUID,

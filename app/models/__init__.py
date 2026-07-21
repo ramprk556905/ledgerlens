@@ -7,6 +7,7 @@ Importing this package ensures every model is registered on the shared
 from app.models.document import (
     ChunkingStatus,
     Document,
+    EmbeddingStatus,
     ProcessingStatus,
     TableExtractionStatus,
     TableSummaryStatus,
@@ -20,6 +21,7 @@ from app.models.text_chunk import TextChunk
 __all__ = [
     "ChunkingStatus",
     "Document",
+    "EmbeddingStatus",
     "Page",
     "Paragraph",
     "ProcessingStatus",

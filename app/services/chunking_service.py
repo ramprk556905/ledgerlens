@@ -18,7 +18,12 @@ from app.chunking.types import ChunkingConfig
 from app.config import Settings
 from app.core.exceptions import AppException
 from app.core.logging import get_logger
-from app.models.document import ChunkingStatus, Document, ProcessingStatus
+from app.models.document import (
+    ChunkingStatus,
+    Document,
+    ProcessingStatus,
+    reset_embedding_state,
+)
 from app.models.paragraph import Paragraph
 from app.models.text_chunk import TextChunk
 from app.repositories.document_repository import DocumentRepository
@@ -185,6 +190,7 @@ class ChunkingService:
         document.chunking_status = ChunkingStatus.COMPLETED
         document.chunking_error = None
         document.chunked_at = _utcnow()
+        reset_embedding_state(document)
         await self.session.commit()
 
         if token_counts:

@@ -15,7 +15,9 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.config import get_settings
 from app.database.base import Base
+from app.database.vector_type import embedding_column_type
 
 if TYPE_CHECKING:
     from app.models.document import Document
@@ -57,6 +59,10 @@ class TextChunk(Base):
     start_char: Mapped[int] = mapped_column(Integer, nullable=False)
     end_char: Mapped[int] = mapped_column(Integer, nullable=False)
     token_count: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    embedding: Mapped[list[float] | None] = mapped_column(
+        embedding_column_type(get_settings().embedding_dimension), nullable=True
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow

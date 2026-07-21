@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, File, Query, UploadFile, status
 from app.dependencies import (
     get_chunking_service,
     get_document_service,
+    get_embedding_service,
     get_processing_service,
     get_table_extraction_service,
     get_table_summary_service,
@@ -30,6 +31,10 @@ from app.schemas.document import (
     DocumentUploadResponse,
     PaginatedDocuments,
 )
+from app.schemas.embedding import (
+    EmbeddingGenerationResponse,
+    EmbeddingStatusResponse,
+)
 from app.schemas.page import PageListResponse, PageResponse
 from app.schemas.paragraph import ParagraphListResponse, ParagraphResponse
 from app.schemas.processing import ProcessingResponse
@@ -46,6 +51,7 @@ from app.schemas.table_summary import (
 )
 from app.services.chunking_service import ChunkingService
 from app.services.document_service import DocumentService
+from app.services.embedding_service import EmbeddingService
 from app.services.ingestion_service import DocumentProcessingService
 from app.services.table_extraction_service import TableExtractionService
 from app.services.table_summary_service import TableSummaryService
@@ -414,3 +420,56 @@ async def get_table_summary(
     """Return the summary for a single table in a document."""
     summary = await service.get_summary(document_id, table_id)
     return _to_summary_response(summary)
+
+
+@router.post(
+    "/{document_id}/embeddings/generate",
+    response_model=EmbeddingGenerationResponse,
+)
+async def generate_embeddings(
+    document_id: UUID,
+    service: EmbeddingService = Depends(get_embedding_service),
+) -> EmbeddingGenerationResponse:
+    """Generate embeddings for a document's text chunks and table summaries.
+
+    Requires that chunking and table summarization have completed. Existing
+    embeddings are replaced atomically. Documents with no chunks or summaries
+    succeed with ``embedding_count == 0``.
+    """
+    document, stats = await service.generate_embeddings(document_id)
+    message = (
+        "Embeddings generated."
+        if stats.embedding_count
+        else "Embedding generation completed; the document has no embeddable content."
+    )
+    return EmbeddingGenerationResponse(
+        document_id=document.id,
+        embedding_status=document.embedding_status,
+        chunk_count=stats.chunk_count,
+        summary_count=stats.summary_count,
+        embedding_count=stats.embedding_count,
+        model=stats.model,
+        dimension=stats.dimension,
+        message=message,
+    )
+
+
+@router.get(
+    "/{document_id}/embeddings/status",
+    response_model=EmbeddingStatusResponse,
+)
+async def get_embedding_status(
+    document_id: UUID,
+    service: EmbeddingService = Depends(get_embedding_service),
+) -> EmbeddingStatusResponse:
+    """Return the current embedding status of a document."""
+    document = await service.get_status(document_id)
+    return EmbeddingStatusResponse(
+        document_id=document.id,
+        embedding_status=document.embedding_status,
+        embedding_count=document.embedding_count,
+        embedding_model=document.embedding_model,
+        embedding_dimension=document.embedding_dimension,
+        embedding_error=document.embedding_error,
+        embeddings_generated_at=document.embeddings_generated_at,
+    )

@@ -41,6 +41,19 @@ class TableSummaryRepository:
         stmt = select(TableSummary).where(TableSummary.table_id == table_id)
         return (await self.session.execute(stmt)).scalar_one_or_none()
 
+    async def list_all_by_document_id(self, document_id: UUID) -> list[TableSummary]:
+        """Return every summary for a document ordered by creation time.
+
+        Used by the embedding pipeline to embed all of a document's summaries.
+        """
+        stmt = (
+            select(TableSummary)
+            .where(TableSummary.document_id == document_id)
+            .order_by(TableSummary.created_at.asc())
+        )
+        result = await self.session.execute(stmt)
+        return list(result.scalars().all())
+
     async def list_by_document_id(
         self,
         document_id: UUID,

@@ -16,7 +16,9 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.types import JSON
 
+from app.config import get_settings
 from app.database.base import Base
+from app.database.vector_type import embedding_column_type
 
 if TYPE_CHECKING:
     from app.models.document import Document
@@ -47,6 +49,10 @@ class TableSummary(Base):
 
     summary_text: Mapped[str] = mapped_column(Text, nullable=False)
     search_text: Mapped[str] = mapped_column(Text, nullable=False)
+
+    embedding: Mapped[list[float] | None] = mapped_column(
+        embedding_column_type(get_settings().embedding_dimension), nullable=True
+    )
 
     source_model: Mapped[str | None] = mapped_column(String(64), nullable=True)
     is_validated: Mapped[bool] = mapped_column(nullable=False, default=False)

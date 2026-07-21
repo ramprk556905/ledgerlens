@@ -17,7 +17,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.core.exceptions import AppException
 from app.core.logging import get_logger
-from app.models.document import Document, TableExtractionStatus, TableSummaryStatus
+from app.models.document import (
+    Document,
+    TableExtractionStatus,
+    TableSummaryStatus,
+    reset_embedding_state,
+)
 from app.models.table import Table
 from app.models.table_summary import TableSummary, _utcnow
 from app.prompts.table_summary_prompt import (
@@ -196,6 +201,7 @@ class TableSummaryService:
         document.table_summary_status = TableSummaryStatus.COMPLETED
         document.table_summary_error = None
         document.table_summaries_generated_at = _utcnow()
+        reset_embedding_state(document)
         await self.session.commit()
 
         return SummaryStats(
