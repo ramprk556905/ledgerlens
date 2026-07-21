@@ -1,2 +1,375 @@
-# ledgerlens
-A table-aware Retrieval-Augmented Generation (RAG) system for financial reports that preserves structured tables, performs hybrid search, and delivers context-aware answers.
+# LedgerLens
+
+A table-aware Retrieval-Augmented Generation (RAG) system for financial reports
+that preserves structured tables, performs hybrid search, and delivers
+context-aware answers with page-level citations.
+
+> Implementation status: **Phase 1 — Project Foundation** complete.
+
+## Tech Stack
+
+- Python 3.11+ / FastAPI
+- PostgreSQL + pgvector
+- SQLAlchemy 2.0 (async) + Alembic
+- Pydantic v2 / pydantic-settings
+- Pytest, Ruff, Black, MyPy
+
+## Project Layout
+
+```text
+app/
+  main.py            # FastAPI app factory + entrypoint
+  config.py          # Environment-based Pydantic settings
+  dependencies.py    # Shared DI (settings, db session)
+  api/               # Routes + central router (/api/v1)
+  core/              # Logging + exception handling
+  database/          # Declarative base + async engine/session
+  schemas/           # Pydantic request/response models
+alembic/             # Migrations (async env)
+tests/               # unit + integration tests
+```
+
+## Local Setup
+
+1. Create and activate a virtual environment, then install dependencies:
+
+   ```bash
+   python -m venv .venv
+   # Windows
+   .venv\Scripts\activate
+   # macOS/Linux
+   source .venv/bin/activate
+
+   pip install -e ".[dev]"
+   ```
+
+2. Copy the environment template and adjust values as needed:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   Never commit `.env` — it is ignored by git.
+
+## PostgreSQL + pgvector Setup
+
+1. Create the database:
+
+   ```sql
+   CREATE DATABASE ledgerlens;
+   ```
+
+2. Enable the pgvector extension (also handled by the initial Alembic
+   migration):
+
+   ```sql
+   CREATE EXTENSION IF NOT EXISTS vector;
+   ```
+
+3. Set `DATABASE_URL` in `.env`, e.g.:
+
+   ```env
+   DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/ledgerlens
+   ```
+
+## Alembic Migrations
+
+The database URL is read from application settings (environment variables), not
+from `alembic.ini`.
+
+```bash
+# Apply all migrations (enables pgvector)
+alembic upgrade head
+
+# Create a new migration after model changes
+alembic revision --autogenerate -m "add documents table"
+```
+
+## Running the Application
+
+```bash
+uvicorn app.main:app --reload
+```
+
+Health check:
+
+```http
+GET /api/v1/health
+```
+
+Response:
+
+```json
+{ "status": "healthy" }
+```
+
+## Tests & Quality Checks
+
+```bash
+ruff check .
+ruff format --check .
+mypy app
+pytest
+```
+
+## Paragraph-Aware Chunking
+
+Search operates on small chunks, but answer generation must be able to retrieve
+the complete source paragraph. Every text chunk therefore references its source
+paragraph (and page, document, and section) via foreign keys.
+
+Chunks are produced from processed paragraphs by a deterministic, sentence-first
+algorithm:
+
+- Text is split on sentence boundaries (`.`, `!`, `?`), protecting decimals
+  (`3.14`), percentages (`12.5%`), abbreviations (`U.S.`, `Inc.`), and
+  enumerators (`Item 1A.`).
+- Sentences are accumulated up to a target token budget; a maximum budget is
+  never exceeded except for a single indivisible unit.
+- A single oversized sentence falls back to secondary boundaries
+  (`;`, `:`, `,`, `)`) and finally to fixed token windows, with no text loss.
+- Configurable overlap repeats trailing sentence context into the next chunk.
+- A below-minimum trailing chunk is merged back into its predecessor.
+
+Character offsets satisfy `paragraph.full_text[start_char:end_char] == chunk_text`
+for contiguous ranges, so the exact source span is always recoverable.
+
+### Tokenizer
+
+Token counts use a deterministic, dependency-free regex tokenizer
+(`regex_word`) by default. It requires no network access and preserves numeric
+and financial content. A `Tokenizer` protocol and `get_tokenizer` factory allow
+a subword tokenizer (e.g. `tiktoken`) to be plugged in later without changing
+chunking logic.
+
+### Re-chunking
+
+A document whose `processing_status` is `completed` may be re-chunked. Existing
+chunks are deleted and recreated in a single transaction, so regeneration never
+produces duplicates. A document currently chunking is rejected with `409`.
+
+### Endpoints
+
+```http
+POST /api/v1/documents/{document_id}/chunks/generate
+GET  /api/v1/documents/{document_id}/chunks
+GET  /api/v1/documents/{document_id}/chunks/{chunk_id}
+```
+
+The list endpoint supports `page`, `page_size`, `page_number`, `paragraph_id`,
+and `section_title` query parameters.
+
+Example:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/documents/$ID/chunks/generate
+curl "http://localhost:8000/api/v1/documents/$ID/chunks?page=1&page_size=50"
+```
+
+### Limitations
+
+- The default tokenizer is an approximation, not model-specific subword tokens.
+- Sentence splitting is heuristic and English-oriented.
+- No embeddings, full-text search vectors, or PostgreSQL FTS are created in this
+  phase.
+
+## Table Extraction
+
+LedgerLens extracts structured financial tables from a processed document while
+preserving structure: title, page, section, headers (including multi-level),
+row labels, cells, derived units and currency, negatives, percentages,
+decimals, bounding box, extraction method, a rule-based confidence score, and
+warnings. Each table is stored as structured JSON plus a Markdown rendering and
+a raw text form. The structured JSON is the source of truth; Markdown is for
+display only.
+
+### Pipeline
+
+1. **Detection** — pdfplumber ruling-line and aligned-text signals, augmented by
+   Phase 3 probable-table regions.
+2. **Extraction** — pdfplumber runs first (`lines` strategy, then `text`).
+   Camelot is an optional fallback (`lattice` when ruling lines are present,
+   otherwise `stream`) used only when pdfplumber yields nothing valid and
+   Camelot is installed and enabled.
+3. **Normalization** — Unicode NFKC, multi-line cell merging, whitespace
+   collapsing, empty row/column removal, width alignment; financial symbols,
+   signs, parentheses, and dashes are preserved.
+4. **Header detection & flattening** — single or multi-level headers.
+5. **Validation** — rejects prose, bullet/numbered lists, page-number strips,
+   and punctuation-only blocks; keeps recoverable issues as warnings.
+6. **Confidence, fingerprinting & de-duplication** — a deterministic score plus
+   a SHA-256 content fingerprint that collapses duplicates from multiple
+   strategies.
+7. **Title & section association**, then **continuation detection** across
+   pages (tables are stored separately; page citations are preserved).
+
+Stored extraction-method values: `pdfplumber_lines`, `pdfplumber_text`,
+`camelot_lattice`, `camelot_stream`.
+
+### Camelot (optional)
+
+Camelot requires heavy optional dependencies (`pandas`, OpenCV) and, for
+lattice, a system Ghostscript install. It is never imported at startup and its
+absence never breaks the app. Install with:
+
+```bash
+pip install ".[tables]"
+```
+
+When Camelot is unavailable, extraction continues with pdfplumber and logs a
+safe warning. In tests the runner is injected/mocked, so no Ghostscript, Java,
+or network access is required.
+
+### Re-extraction and no-table behavior
+
+- Re-extraction is allowed for `completed` or previously `failed` documents; a
+  document currently extracting is rejected with `409`.
+- Existing tables are deleted and recreated in a single transaction; a failure
+  rolls back and records a separate failure state.
+- A document with no detected tables **succeeds** with `table_count == 0`.
+
+### Endpoints
+
+```http
+POST /api/v1/documents/{document_id}/tables/extract
+GET  /api/v1/documents/{document_id}/tables
+GET  /api/v1/documents/{document_id}/tables/{table_id}
+```
+
+The list endpoint supports `page`, `page_size`, `page_number`, `section_title`,
+`extraction_method`, and `min_confidence` query parameters.
+
+Example:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/documents/$ID/tables/extract
+curl "http://localhost:8000/api/v1/documents/$ID/tables?min_confidence=0.5"
+```
+
+Example table response (abridged):
+
+```json
+{
+  "id": "…",
+  "page_number": 1,
+  "section_title": null,
+  "table_title": "Table 1. Consolidated Statements of Operations",
+  "headers": ["Metric", "2023", "2024"],
+  "rows": [["Revenue", "12.4", "14.6"], ["Net income", "2.1", "2.8"]],
+  "markdown_content": "| Metric | 2023 | 2024 |\n| --- | --- | --- |\n| Revenue | 12.4 | 14.6 |",
+  "extraction_method": "pdfplumber_lines",
+  "extraction_confidence": 0.96,
+  "warnings": [],
+  "units": "millions",
+  "currency": "$",
+  "is_continuation": false
+}
+```
+
+### Limitations
+
+- Camelot is not installed in this environment; the fallback is wired but
+  inactive. Extraction currently relies on pdfplumber.
+- Detection is signal-driven and may miss highly irregular or image-only tables
+  (no OCR is performed).
+- Units/currency are heuristic hints derived from cell text, not authoritative.
+- Embeddings and semantic search are not created in this phase.
+
+## Table Summarization
+
+Each extracted table is given a concise, searchable textual summary describing
+what the table represents, its key rows and columns, time periods, notable
+changes, totals, and units. Summaries are stored separately from tables (one
+summary per table) and are guaranteed not to invent values.
+
+### Pipeline
+
+1. Build a prompt that renders the full structured table (title, section,
+   headers, rows, unit/currency hints) and instructs the model to use only
+   values present in the table.
+2. Call the configured language model and validate the response: every numeric
+   value mentioned in the summary must appear in the table's cells (currency
+   symbols, grouping commas, decimals, parentheses, percentages, and scale
+   words such as "billion" are normalized before comparison).
+3. Retry on transient model errors or failed validation, up to
+   `TABLE_SUMMARY_MAX_ATTEMPTS`.
+4. Build a combined `search_text` (title, section, headers, row labels,
+   selected values, and the summary) for later search.
+
+### Language model (optional)
+
+The language model is optional. When `OPENAI_API_KEY` is unset (or the provider
+is unsupported), or when the model repeatedly returns values not present in the
+table, the service falls back to a **deterministic template summary** built
+solely from the table's own data. This guarantees that every table has a
+hallucination-free summary and lets the feature run fully offline. The
+`source_model` field records which path produced each summary
+(`fallback_template` for the deterministic path). Embedding generation for
+summaries is deferred to a later phase.
+
+### Re-generation and no-table behavior
+
+Generating summaries requires that tables have already been extracted
+(`table_extraction_status == completed`), otherwise the request is rejected with
+`DOCUMENT_TABLES_NOT_EXTRACTED` (409). Re-running generation replaces existing
+summaries in a single transaction. A document with no tables succeeds with
+`summary_count == 0`.
+
+### Endpoints
+
+```http
+POST /api/v1/documents/{document_id}/tables/summaries/generate
+GET  /api/v1/documents/{document_id}/tables/summaries
+GET  /api/v1/documents/{document_id}/tables/{table_id}/summary
+```
+
+Example:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/documents/$ID/tables/summaries/generate
+curl "http://localhost:8000/api/v1/documents/$ID/tables/summaries"
+```
+
+Example summary response (abridged):
+
+```json
+{
+  "id": "…",
+  "table_id": "…",
+  "summary_text": "This table, titled 'Income Statement', appears in the section 'Financials'. It contains the columns: Metric, 2023, 2024. The rows cover: Revenue, Net income.",
+  "source_model": "fallback_template",
+  "is_validated": true,
+  "validation_warnings": []
+}
+```
+
+### Limitations
+
+- No embeddings or semantic search are created in this phase; the `search_text`
+  is prepared for future keyword and vector search.
+- When no language model is configured, summaries are structural (built from
+  headers and row labels) rather than analytical.
+
+## Configuration
+
+All configuration is environment-driven. See `.env.example` for the complete
+list of supported variables (application, database, uploads, embeddings, LLM,
+chunking, and search weights). No secrets, URLs, or paths are hardcoded.
+
+Chunking variables: `CHUNK_TARGET_TOKENS`, `CHUNK_OVERLAP_TOKENS`,
+`CHUNK_MAX_TOKENS`, `CHUNK_MIN_TOKENS`, `CHUNK_TOKENIZER`,
+`CHUNK_TOKENIZER_ENCODING`. Invalid combinations (for example overlap ≥ target)
+are rejected at startup.
+
+Table variables: `TABLE_MIN_ROWS`, `TABLE_MIN_COLUMNS`, `TABLE_MIN_CONFIDENCE`,
+`TABLE_ENABLE_CAMELOT`, `TABLE_TRY_LATTICE`, `TABLE_TRY_STREAM`,
+`TABLE_MAX_TABLES_PER_PAGE`, `TABLE_MAX_ROWS`, `TABLE_MAX_COLUMNS`,
+`TABLE_CONTINUATION_HEADER_SIMILARITY`, `TABLE_DUPLICATE_BBOX_TOLERANCE`.
+Invalid combinations (for example max rows &lt; min rows) are rejected at
+startup.
+
+Table-summary variables: `TABLE_SUMMARY_MAX_ATTEMPTS`,
+`TABLE_SUMMARY_TEMPERATURE`, `TABLE_SUMMARY_MAX_OUTPUT_TOKENS`,
+`TABLE_SUMMARY_MAX_ROWS_IN_PROMPT`. The language model is selected via
+`LLM_PROVIDER`, `LLM_MODEL`, and `OPENAI_API_KEY`; when unset, summaries use the
+deterministic fallback.

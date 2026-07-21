@@ -1,0 +1,137 @@
+"""Application configuration loaded from environment variables.
+
+Uses ``pydantic-settings`` so that no secrets, URLs, or file paths are
+hardcoded. Values are read from the process environment and an optional
+``.env`` file. A cached accessor (:func:`get_settings`) exposes a single
+shared instance for dependency injection.
+"""
+
+from functools import lru_cache
+
+from pydantic import Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Strongly-typed application settings.
+
+    All fields map to environment variables (case-insensitive). See
+    ``.env.example`` for the full list of supported variables.
+    """
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # Application
+    app_name: str = "LedgerLens"
+    app_env: str = "development"
+    app_debug: bool = True
+    log_level: str = "INFO"
+    api_v1_prefix: str = "/api/v1"
+
+    # Database
+    database_url: str = Field(
+        default="postgresql+psycopg://postgres:postgres@localhost:5432/ledgerlens",
+        description="SQLAlchemy async database URL (psycopg driver).",
+    )
+
+    # Uploads
+    upload_directory: str = "uploads"
+    max_upload_size_mb: int = 50
+    upload_chunk_size_bytes: int = 1024 * 1024
+
+    # PDF parsing / text extraction
+    pdf_max_pages: int = Field(default=500, ge=1, le=10000)
+    header_region_ratio: float = Field(default=0.12, ge=0.0, le=0.5)
+    footer_region_ratio: float = Field(default=0.12, ge=0.0, le=0.5)
+    repeated_block_min_page_ratio: float = Field(default=0.50, ge=0.0, le=1.0)
+    min_heading_font_ratio: float = Field(default=1.15, ge=1.0, le=3.0)
+    max_heading_length: int = Field(default=160, ge=10, le=1000)
+    min_paragraph_length: int = Field(default=20, ge=1, le=1000)
+
+    # Embeddings
+    embedding_provider: str = "openai"
+    embedding_model: str = "text-embedding-3-small"
+    embedding_dimension: int = 1536
+
+    # LLM
+    llm_provider: str = "openai"
+    llm_model: str = "gpt-4.1-mini"
+    openai_api_key: str = ""
+
+    # Chunking
+    chunk_target_tokens: int = Field(default=250, gt=0)
+    chunk_overlap_tokens: int = Field(default=40, ge=0)
+    chunk_max_tokens: int = Field(default=400, gt=0)
+    chunk_min_tokens: int = Field(default=30, gt=0)
+    # Tokenizer selection. "regex_word" is a deterministic, offline default;
+    # "tiktoken" may be enabled later if the package is installed.
+    chunk_tokenizer: str = "regex_word"
+    chunk_tokenizer_encoding: str = "cl100k_base"
+
+    # Table extraction
+    table_min_rows: int = Field(default=2, gt=0)
+    table_min_columns: int = Field(default=2, gt=0)
+    table_min_confidence: float = Field(default=0.35, ge=0.0, le=1.0)
+    table_enable_camelot: bool = True
+    table_try_lattice: bool = True
+    table_try_stream: bool = True
+    table_max_tables_per_page: int = Field(default=20, gt=0)
+    table_max_rows: int = Field(default=500, gt=0)
+    table_max_columns: int = Field(default=50, gt=0)
+    table_continuation_header_similarity: float = Field(default=0.80, ge=0.0, le=1.0)
+    table_duplicate_bbox_tolerance: float = Field(default=5.0, ge=0.0)
+
+    # Table summarization
+    table_summary_max_attempts: int = Field(default=3, ge=1, le=10)
+    table_summary_temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    table_summary_max_output_tokens: int = Field(default=512, gt=0)
+    table_summary_max_rows_in_prompt: int = Field(default=50, gt=0)
+
+    # Search weights
+    semantic_search_weight: float = 0.60
+    keyword_search_weight: float = 0.40
+    search_top_k_text: int = 10
+    search_top_k_tables: int = 5
+    rerank_top_k: int = 8
+
+    @property
+    def max_upload_size_bytes(self) -> int:
+        """Return the maximum upload size expressed in bytes."""
+        return self.max_upload_size_mb * 1024 * 1024
+
+    @model_validator(mode="after")
+    def _validate_chunking(self) -> "Settings":
+        """Ensure the chunking size configuration is internally consistent."""
+        if self.chunk_max_tokens < self.chunk_target_tokens:
+            raise ValueError(
+                "chunk_max_tokens must be greater than or equal to chunk_target_tokens"
+            )
+        if self.chunk_overlap_tokens >= self.chunk_target_tokens:
+            raise ValueError("chunk_overlap_tokens must be less than chunk_target_tokens")
+        if self.chunk_min_tokens > self.chunk_target_tokens:
+            raise ValueError("chunk_min_tokens must be less than or equal to chunk_target_tokens")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_tables(self) -> "Settings":
+        """Ensure the table-extraction configuration is internally consistent."""
+        if self.table_max_rows < self.table_min_rows:
+            raise ValueError("table_max_rows must be greater than or equal to table_min_rows")
+        if self.table_max_columns < self.table_min_columns:
+            raise ValueError("table_max_columns must be greater than or equal to table_min_columns")
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return a cached :class:`Settings` instance.
+
+    The cache ensures configuration is parsed only once per process while
+    remaining overridable in tests via ``get_settings.cache_clear()``.
+    """
+    return Settings()
