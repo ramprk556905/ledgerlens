@@ -62,8 +62,15 @@ class SemanticSearchService:
         self.documents = DocumentRepository(session)
         self.search = SearchRepository(session)
 
-    async def search_documents(self, request: SearchQuery) -> list[SearchHit]:
+    async def search_documents(
+        self, request: SearchQuery, *, candidate_limit: int | None = None
+    ) -> list[SearchHit]:
         """Return ranked semantic-search hits for a query.
+
+        When ``candidate_limit`` is provided (used by hybrid search for
+        oversampling) it is used directly as the result limit, bypassing the
+        public ``top_k``/``search_max_limit`` clamp. This does not affect the
+        standalone endpoint, which never passes it.
 
         Raises:
             AppException: ``SEARCH_QUERY_INVALID`` (400),
@@ -96,7 +103,11 @@ class SemanticSearchService:
                 status_code=400,
             )
 
-        limit = self._resolve_limit(request.top_k)
+        limit = (
+            max(1, candidate_limit)
+            if candidate_limit is not None
+            else self._resolve_limit(request.top_k)
+        )
 
         if request.document_id is not None:
             document = await self._require_document(request.document_id)

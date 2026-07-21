@@ -543,6 +543,160 @@ Example keyword-search response (abridged):
   `KEYWORD_SEARCH_NUMERIC_MATCH_BONUS`, `KEYWORD_SEARCH_YEAR_MATCH_BONUS`,
   `KEYWORD_SEARCH_TITLE_MATCH_BONUS`
 
+## Hybrid Search
+
+Hybrid search combines the semantic (Phase 7) and keyword (Phase 8) systems into
+one ranked list, so a document can be retrieved both by meaning and by exact
+wording. It runs both retrieval systems, normalizes their scores onto a common
+scale, fuses them with configurable weights, merges duplicate sources, balances
+result types, and returns a stable ranked list. The standalone
+`POST /api/v1/search` and `POST /api/v1/search/keyword` endpoints are unchanged.
+
+### Why normalization matters
+
+Semantic (cosine-based) and keyword (lexical `ts_rank`) scores use different
+ranges. Combining raw scores would let one system dominate purely because of its
+scale. Hybrid search therefore normalizes each candidate set independently
+before weighting.
+
+### Score normalization
+
+`HYBRID_SCORE_NORMALIZATION` selects the method (`min_max` default, or `rank`).
+`min_max` rescales each candidate set to `[0, 1]`:
+
+```text
+normalized = (score - min) / (max - min)
+```
+
+Edge cases are deterministic: an empty set yields no results; a single candidate
+or an all-equal set maps to `1.0` when the shared value is positive and `0.0`
+otherwise (never dividing by zero). The `rank` method uses reciprocal rank
+`1 / (60 + rank)` and is robust to score outliers.
+
+### Fusion formula
+
+```text
+hybrid_score =
+    normalized_semantic * semantic_weight +
+    normalized_keyword  * keyword_weight
+    (+ HYBRID_BOTH_MATCH_BONUS if the source was found by both systems)
+```
+
+The result is clamped to `[0, 1]`. A source missing from one system contributes
+a normalized component score of `0` for that system and is **not** discarded.
+Weights come from `HYBRID_SEMANTIC_WEIGHT` and `HYBRID_KEYWORD_WEIGHT` and are
+normalized internally so they always sum to `1.0` (e.g. `3` and `2` behave like
+`0.6` and `0.4`); the raw values need not sum to `1`. The public response returns
+the **normalized** component scores as `semantic_score` and `keyword_score`.
+
+### Candidate oversampling
+
+Each system is queried for more candidates than the final `top_k` so a result
+ranking moderately in both systems can still rank highly overall:
+
+```text
+candidates_per_source =
+    min(top_k * HYBRID_CANDIDATE_MULTIPLIER, HYBRID_MAX_CANDIDATES_PER_SOURCE)
+```
+
+Retrieval is always bounded. The final `minimum_score` threshold is applied only
+to the fused hybrid score — component retrieval uses a zero threshold so strong
+single-system candidates survive to fusion.
+
+### Result-type balancing
+
+When enabled (`HYBRID_ENABLE_RESULT_BALANCING`) and both result types are
+requested, hybrid search reserves `HYBRID_MIN_TEXT_RESULTS` /
+`HYBRID_MIN_TABLE_RESULTS` slots so answers are not dominated by one type. It
+ranks globally, reserves the minimum slots, then fills the rest by score.
+Balancing affects selection only — it never changes scores, never fabricates a
+missing type, and never includes results below `minimum_score`. If `top_k` is
+too small for both minimums, results fall back to top-`top_k` by score.
+
+### Ranking order
+
+Ties are broken deterministically: hybrid score (desc), both-source matches
+before single-source, higher of the two normalized component scores (desc), page
+number (asc), result type, then source id.
+
+### Readiness
+
+Hybrid search is document-scoped and depends on semantic retrieval. The document
+must exist (`DOCUMENT_NOT_FOUND`, 404) and its embeddings must be generated
+(`EMBEDDINGS_NOT_GENERATED`, 409). Hybrid search never silently degrades into
+keyword-only search when embeddings are missing; standalone keyword search
+remains available without embeddings.
+
+### Execution
+
+Semantic and keyword retrieval run sequentially because the composed services
+share one SQLAlchemy `AsyncSession`, which must not execute concurrent
+operations. Correctness is favored over concurrency.
+
+### Endpoint
+
+```http
+POST /api/v1/search/hybrid
+```
+
+Example:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/search/hybrid \
+  -H "Content-Type: application/json" \
+  -d '{
+    "document_id": "DOCUMENT_UUID",
+    "query": "\"net income\" growth in 2025",
+    "top_k": 10
+  }'
+```
+
+Example hybrid-search response (abridged):
+
+```json
+{
+  "query": "\"net income\" growth in 2025",
+  "search_type": "hybrid",
+  "semantic_weight": 0.6,
+  "keyword_weight": 0.4,
+  "count": 1,
+  "results": [
+    {
+      "result_type": "table_summary",
+      "source_id": "…",
+      "document_id": "…",
+      "page_number": 48,
+      "section_title": "Financial Statements",
+      "title": "Consolidated Statements of Operations",
+      "content": "The table compares revenue and net income…",
+      "semantic_score": 0.88,
+      "keyword_score": 0.94,
+      "hybrid_score": 0.9,
+      "matched_terms": ["net income", "2025"],
+      "match_type": "mixed"
+    }
+  ]
+}
+```
+
+### Current limitations
+
+- Query-type classification and advanced re-ranking (cross-encoder / LLM /
+  rule-based bonuses) are **deferred to a later phase**.
+- Hybrid search returns chunk and table-summary content only; it does not expand
+  to full paragraphs or full tables and generates no answers.
+- The `rank` normalization mode is available but `min_max` is the tested default.
+
+### Configuration variables
+
+- `HYBRID_SEMANTIC_WEIGHT`, `HYBRID_KEYWORD_WEIGHT`, `HYBRID_BOTH_MATCH_BONUS`
+- `HYBRID_CANDIDATE_MULTIPLIER`, `HYBRID_MAX_CANDIDATES_PER_SOURCE`
+- `HYBRID_SCORE_NORMALIZATION`
+- `HYBRID_ENABLE_RESULT_BALANCING`, `HYBRID_MIN_TEXT_RESULTS`,
+  `HYBRID_MIN_TABLE_RESULTS`
+- `HYBRID_SEARCH_MAX_QUERY_LENGTH`, `HYBRID_SEARCH_DEFAULT_LIMIT`,
+  `HYBRID_SEARCH_MAX_LIMIT`
+
 ## Configuration
 
 All configuration is environment-driven. See `.env.example` for the complete

@@ -103,8 +103,15 @@ class KeywordSearchService:
         self.documents = DocumentRepository(session)
         self.repo = KeywordSearchRepository(session)
 
-    async def search(self, request: KeywordSearchQuery) -> list[KeywordSearchResult]:
+    async def search(
+        self, request: KeywordSearchQuery, *, candidate_limit: int | None = None
+    ) -> list[KeywordSearchResult]:
         """Return ranked keyword-search results for a query.
+
+        When ``candidate_limit`` is provided (used by hybrid search for
+        oversampling) it is used directly as the result limit, bypassing the
+        public ``top_k``/``keyword_search_max_limit`` clamp. The standalone
+        endpoint never passes it, so its behavior is unchanged.
 
         Raises:
             AppException: ``KEYWORD_SEARCH_QUERY_EMPTY`` (400),
@@ -124,7 +131,11 @@ class KeywordSearchService:
                     status_code=404,
                 )
 
-        limit = self._resolve_limit(request.top_k)
+        limit = (
+            max(1, candidate_limit)
+            if candidate_limit is not None
+            else self._resolve_limit(request.top_k)
+        )
         filters = KeywordSearchFilters(
             document_id=request.document_id,
             page_number=request.page_number,

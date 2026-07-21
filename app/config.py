@@ -123,10 +123,30 @@ class Settings(BaseSettings):
     keyword_search_year_match_bonus: float = Field(default=0.15, ge=0.0, le=1.0)
     keyword_search_title_match_bonus: float = Field(default=0.10, ge=0.0, le=1.0)
 
+    # Hybrid search
+    hybrid_semantic_weight: float = Field(default=0.60, ge=0.0)
+    hybrid_keyword_weight: float = Field(default=0.40, ge=0.0)
+    hybrid_candidate_multiplier: int = Field(default=3, ge=1)
+    hybrid_max_candidates_per_source: int = Field(default=100, gt=0)
+    hybrid_score_normalization: str = "min_max"
+    hybrid_enable_result_balancing: bool = True
+    hybrid_min_text_results: int = Field(default=1, ge=0)
+    hybrid_min_table_results: int = Field(default=1, ge=0)
+    hybrid_both_match_bonus: float = Field(default=0.00, ge=0.0, le=1.0)
+    hybrid_search_max_query_length: int = Field(default=500, ge=1)
+    hybrid_search_default_limit: int = Field(default=10, ge=1)
+    hybrid_search_max_limit: int = Field(default=100, ge=1)
+
     @property
     def max_upload_size_bytes(self) -> int:
         """Return the maximum upload size expressed in bytes."""
         return self.max_upload_size_mb * 1024 * 1024
+
+    @property
+    def effective_hybrid_weights(self) -> tuple[float, float]:
+        """Return ``(semantic, keyword)`` weights normalized to sum to 1.0."""
+        total = self.hybrid_semantic_weight + self.hybrid_keyword_weight
+        return (self.hybrid_semantic_weight / total, self.hybrid_keyword_weight / total)
 
     @model_validator(mode="after")
     def _validate_chunking(self) -> "Settings":
@@ -168,6 +188,22 @@ class Settings(BaseSettings):
         if not re.fullmatch(r"[a-z_]+", self.keyword_search_language):
             raise ValueError(
                 "keyword_search_language must contain only lowercase letters and underscores"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_hybrid_search(self) -> "Settings":
+        """Ensure hybrid-search configuration is internally consistent."""
+        if self.hybrid_semantic_weight + self.hybrid_keyword_weight <= 0:
+            raise ValueError(
+                "at least one of hybrid_semantic_weight or hybrid_keyword_weight "
+                "must be greater than 0"
+            )
+        if self.hybrid_score_normalization not in {"min_max", "rank"}:
+            raise ValueError("hybrid_score_normalization must be one of: min_max, rank")
+        if self.hybrid_search_default_limit > self.hybrid_search_max_limit:
+            raise ValueError(
+                "hybrid_search_default_limit must be less than or equal to hybrid_search_max_limit"
             )
         return self
 

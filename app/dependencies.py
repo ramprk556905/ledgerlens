@@ -15,6 +15,7 @@ from app.services.chunking_service import ChunkingService
 from app.services.document_service import DocumentService
 from app.services.embedding_client import build_embedding_client
 from app.services.embedding_service import EmbeddingService
+from app.services.hybrid_search_service import HybridSearchService
 from app.services.ingestion_service import DocumentProcessingService
 from app.services.keyword_search_service import KeywordSearchService
 from app.services.llm_client import build_llm_client
@@ -34,6 +35,7 @@ __all__ = [
     "get_embedding_service",
     "get_semantic_search_service",
     "get_keyword_search_service",
+    "get_hybrid_search_service",
 ]
 
 
@@ -111,3 +113,22 @@ async def get_keyword_search_service(
 ) -> AsyncIterator[KeywordSearchService]:
     """Provide a :class:`KeywordSearchService` bound to the request session."""
     yield KeywordSearchService(session=session, settings=settings)
+
+
+async def get_hybrid_search_service(
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+    semantic_service: SemanticSearchService = Depends(get_semantic_search_service),
+    keyword_service: KeywordSearchService = Depends(get_keyword_search_service),
+) -> AsyncIterator[HybridSearchService]:
+    """Provide a :class:`HybridSearchService` reusing the semantic and keyword services.
+
+    All four dependencies resolve to the same request-scoped ``AsyncSession``, so
+    the composed services share one session and run sequentially.
+    """
+    yield HybridSearchService(
+        session=session,
+        settings=settings,
+        semantic_service=semantic_service,
+        keyword_service=keyword_service,
+    )
