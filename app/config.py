@@ -168,10 +168,87 @@ class Settings(BaseSettings):
     answer_request_timeout_seconds: float = Field(default=60.0, gt=0.0)
     answer_max_retries: int = Field(default=2, ge=0)
 
+    # Application version and documentation
+    app_version: str = "1.0.0"
+    log_format: str = "text"
+    docs_enabled: bool = True
+
+    # CORS
+    cors_enabled: bool = False
+    cors_allowed_origins: str = ""
+    cors_allow_credentials: bool = False
+    cors_allowed_methods: str = "GET,POST,OPTIONS"
+    cors_allowed_headers: str = "Authorization,Content-Type,X-Request-ID,X-API-Key"
+
+    # Trusted hosts
+    trusted_hosts: str = "localhost,127.0.0.1,testserver"
+
+    # Authentication
+    auth_enabled: bool = False
+    api_key_header_name: str = "X-API-Key"
+    api_keys: str = ""
+
+    # Rate limiting (in-memory, per-process)
+    rate_limit_enabled: bool = False
+    rate_limit_requests: int = Field(default=60, ge=1)
+    rate_limit_window_seconds: int = Field(default=60, ge=1)
+
+    # Request handling
+    request_id_header: str = "X-Request-ID"
+    max_request_id_length: int = Field(default=128, ge=1)
+    max_request_body_mb: int = Field(default=60, ge=1)
+
+    # Database pooling
+    database_pool_size: int = Field(default=10, ge=1)
+    database_max_overflow: int = Field(default=20, ge=0)
+    database_pool_timeout_seconds: int = Field(default=30, ge=1)
+    database_pool_recycle_seconds: int = Field(default=1800, ge=1)
+    database_echo: bool = False
+
+    # Health / lifecycle
+    health_database_timeout_seconds: float = Field(default=3.0, gt=0.0)
+    shutdown_timeout_seconds: int = Field(default=30, ge=1)
+    expected_migration_revision: str = "0008"
+
     @property
     def max_upload_size_bytes(self) -> int:
         """Return the maximum upload size expressed in bytes."""
         return self.max_upload_size_mb * 1024 * 1024
+
+    @property
+    def max_request_body_bytes(self) -> int:
+        """Return the maximum non-file request body size in bytes."""
+        return self.max_request_body_mb * 1024 * 1024
+
+    @property
+    def is_production(self) -> bool:
+        """Return whether the application is running in production."""
+        return self.app_env.lower() == "production"
+
+    @property
+    def api_key_set(self) -> frozenset[str]:
+        """Return the configured API keys as a set (trimmed, non-empty)."""
+        return frozenset(key.strip() for key in self.api_keys.split(",") if key.strip())
+
+    @property
+    def trusted_hosts_list(self) -> list[str]:
+        """Return the configured trusted hosts (trimmed, non-empty)."""
+        return [host.strip() for host in self.trusted_hosts.split(",") if host.strip()]
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        """Return the configured CORS origins (trimmed, non-empty)."""
+        return [o.strip() for o in self.cors_allowed_origins.split(",") if o.strip()]
+
+    @property
+    def cors_methods_list(self) -> list[str]:
+        """Return the configured CORS methods (trimmed, non-empty)."""
+        return [m.strip() for m in self.cors_allowed_methods.split(",") if m.strip()]
+
+    @property
+    def cors_headers_list(self) -> list[str]:
+        """Return the configured CORS headers (trimmed, non-empty)."""
+        return [h.strip() for h in self.cors_allowed_headers.split(",") if h.strip()]
 
     @property
     def effective_hybrid_weights(self) -> tuple[float, float]:
@@ -259,6 +336,33 @@ class Settings(BaseSettings):
                 "answer_reserved_output_tokens must be less than answer_context_max_tokens"
             )
         return self
+
+    @model_validator(mode="after")
+    def _validate_production_readiness(self) -> "Settings":
+        """Ensure security and deployment configuration is internally consistent."""
+        if self.app_env.lower() not in {"development", "test", "production"}:
+            raise ValueError("app_env must be one of: development, test, production")
+        if self.log_format.lower() not in {"text", "json"}:
+            raise ValueError("log_format must be one of: text, json")
+
+        if self.is_production and self.app_debug:
+            raise ValueError("app_debug must be disabled in production")
+        if self.is_production and not self.trusted_hosts_list:
+            raise ValueError("trusted_hosts must be configured in production")
+        if self.is_production and "*" in self.trusted_hosts_list:
+            raise ValueError("trusted_hosts must not use a wildcard in production")
+
+        if self.auth_enabled and not self.api_key_set:
+            raise ValueError("api_keys must be configured when auth_enabled is true")
+
+        if self.cors_enabled and self.cors_allow_credentials and "*" in self.cors_origins_list:
+            raise ValueError("cors_allow_credentials cannot be combined with a wildcard origin")
+        return self
+
+    def __repr__(self) -> str:  # pragma: no cover - defensive, avoids leaking secrets
+        return f"Settings(app_env={self.app_env!r}, app_version={self.app_version!r})"
+
+    __str__ = __repr__
 
 
 @lru_cache

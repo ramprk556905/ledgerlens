@@ -1010,6 +1010,88 @@ Example response (abridged):
   `ANSWER_MAX_OUTPUT_TOKENS`, `ANSWER_REQUEST_TIMEOUT_SECONDS`,
   `ANSWER_MAX_RETRIES`
 
+## Production Readiness
+
+LedgerLens ships with production-hardening features that stay safe by default in
+development and test (authentication and rate limiting are opt-in) and are
+enabled through configuration for production.
+
+### Environments
+
+`APP_ENV` selects behavior: `development` (human-readable logs, docs on, auth
+optional), `test` (deterministic, SQLite-compatible, fake providers), and
+`production` (structured JSON logs, docs optionally off, auth recommended). In
+production the app refuses to start with `APP_DEBUG=true`, empty/wildcard
+`TRUSTED_HOSTS`, `AUTH_ENABLED=true` without `API_KEYS`, or a wildcard CORS
+origin combined with credentials.
+
+### Authentication
+
+Set `AUTH_ENABLED=true` and `API_KEYS=key-one,key-two` to require an `X-API-Key`
+header on all document, search, and question endpoints (health endpoints stay
+public). Keys are compared in constant time and multiple keys are supported for
+zero-downtime rotation. Missing/invalid keys return `401`
+(`AUTHENTICATION_REQUIRED` / `INVALID_API_KEY`). See `docs/SECURITY.md`.
+
+### Rate limiting
+
+Set `RATE_LIMIT_ENABLED=true` to apply an in-memory fixed-window limit
+(`RATE_LIMIT_REQUESTS` per `RATE_LIMIT_WINDOW_SECONDS`), keyed by API key or
+client IP. Rejections return `429` with `Retry-After` and `X-RateLimit-*`
+headers. The limiter is per process; use a gateway limiter for multi-instance
+deployments.
+
+### Request tracing and logging
+
+Every response carries an `X-Request-ID` (a safe incoming value is reused, else
+one is generated). `LOG_FORMAT=json` emits structured logs with the request id,
+method, path, status, and duration. A redaction filter masks secret-looking
+fields; bodies, document text, prompts, and answers are never logged.
+
+### Security headers, hosts, and CORS
+
+Every response includes `X-Content-Type-Options`, `X-Frame-Options`,
+`Referrer-Policy`, `Permissions-Policy`, and a strict `Content-Security-Policy`
+(relaxed only for docs). `TRUSTED_HOSTS` rejects unexpected `Host` headers, and
+CORS is disabled unless configured (no wildcard-with-credentials).
+
+### Health probes
+
+- `GET /api/v1/health/live` — liveness, no I/O.
+- `GET /api/v1/health/ready` — database, upload directory, pgvector, and
+  provider-configuration checks (no network calls); `503` when not ready.
+- `GET /api/v1/health` — legacy liveness alias.
+
+### Docker
+
+```bash
+docker build -t ledgerlens:latest .
+docker compose up -d postgres
+docker compose run --rm migrate     # apply migrations explicitly
+docker compose up -d api
+```
+
+The image runs as a non-root user with a writable uploads volume and a liveness
+healthcheck. Migrations are never run automatically at startup. See
+`docs/DEPLOYMENT.md` and `docs/RUNBOOK.md`.
+
+### Testing markers
+
+```bash
+pytest                 # full offline suite (postgres tests skip cleanly)
+pytest -m "not postgres"
+pytest -m postgres     # requires a live PostgreSQL + pgvector (CI)
+```
+
+### Retrieval evaluation
+
+```bash
+python -m scripts.evaluate_retrieval --dataset scripts/eval_dataset.example.json
+```
+
+Computes Recall@5/@10, MRR, and table-retrieval accuracy. See
+`docs/EVALUATION.md`.
+
 ## Configuration
 
 All configuration is environment-driven. See `.env.example` for the complete

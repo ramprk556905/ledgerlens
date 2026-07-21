@@ -70,3 +70,9 @@ exclude = "alembic"
 asyncio_mode = "auto"
 testpaths = ["tests"]
 addopts = "-q"
+markers = [
+    "unit: fast, isolated unit tests",
+    "integration: tests exercising the API through the ASGI app",
+    "postgres: tests requiring a live PostgreSQL + pgvector database",
+    "slow: long-running tests",
+]

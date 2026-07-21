@@ -23,6 +23,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.core.context import get_request_id
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
@@ -53,13 +54,23 @@ class AppException(Exception):
 
 
 def _error_body(code: str, message: str, details: Any | None = None) -> dict[str, Any]:
-    """Build the standard error envelope dictionary."""
-    return {"error": {"code": code, "message": message, "details": details}}
+    """Build the standard error envelope dictionary, including the request id."""
+    return {
+        "error": {
+            "code": code,
+            "message": message,
+            "details": details,
+            "request_id": get_request_id(),
+        }
+    }
 
 
 async def app_exception_handler(_: Request, exc: AppException) -> JSONResponse:
     """Handle :class:`AppException` instances."""
-    logger.warning("Application error: %s - %s", exc.code, exc.message)
+    logger.warning(
+        "Application error",
+        extra={"error_code": exc.code, "status_code": exc.status_code},
+    )
     return JSONResponse(
         status_code=exc.status_code,
         content=_error_body(exc.code, exc.message, exc.details),

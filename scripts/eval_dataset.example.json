@@ -1,0 +1,20 @@
+[
+  {
+    "document_id": "00000000-0000-0000-0000-000000000001",
+    "question": "What was revenue in 2025?",
+    "expected_page": 48,
+    "expected_source_type": "table"
+  },
+  {
+    "document_id": "00000000-0000-0000-0000-000000000001",
+    "question": "What risks did the company identify?",
+    "expected_page": 12,
+    "expected_source_type": "text"
+  },
+  {
+    "document_id": "00000000-0000-0000-0000-000000000001",
+    "question": "Compare net income between 2024 and 2025.",
+    "expected_page": 48,
+    "expected_source_type": "table"
+  }
+]

@@ -29,6 +29,12 @@ env/
 .coverage
 htmlcov/
 
+# Local databases and data
+*.db
+*.sqlite
+*.sqlite3
+data/
+
 # IDE / OS
 .idea/
 *.swp

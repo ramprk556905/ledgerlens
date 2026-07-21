@@ -1,0 +1,49 @@
+# Version control and environment
+.git
+.gitignore
+.github
+
+# Secrets and local environment
+.env
+*.env
+!.env.example
+
+# Virtual environments
+.venv
+venv
+env
+
+# Python caches and build artifacts
+__pycache__
+*.py[cod]
+*.egg-info
+.eggs
+build
+dist
+
+# Tooling caches
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
+
+# Local data and uploads
+uploads
+data
+*.db
+*.sqlite
+*.log
+
+# Tests are not required in the runtime image
+tests
+
+# Docs and planning
+docs
+PROJECT_PLAN.md
+
+# IDE / OS
+.idea
+.vscode
+*.swp
+.DS_Store
