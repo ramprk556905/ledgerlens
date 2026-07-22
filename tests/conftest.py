@@ -6,10 +6,19 @@ database. Integration tests run against an in-memory async SQLite database and
 an isolated temporary upload directory via dependency overrides.
 """
 
+import asyncio
 import os
+import sys
 from collections.abc import AsyncIterator
 
 import pytest
+
+# On Windows the default asyncio proactor loop is incompatible with psycopg's
+# async mode; select the selector loop so the ``postgres``-marked tests can talk
+# to a real PostgreSQL. SQLite-backed tests work on either loop, and this is a
+# no-op on Linux/macOS (including CI).
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 # Ensure a deterministic, dependency-free configuration for the test process.
 os.environ.setdefault(

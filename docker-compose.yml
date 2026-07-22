@@ -14,8 +14,8 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-ledgerlens}
     volumes:
       - pgdata:/var/lib/postgresql/data
-    # ports:
-    #   - "5432:5432"  # local development only; do not expose in production
+    ports:
+      - "5432:5432"  # local development only; do not expose in production
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-ledgerlens}"]
       interval: 10s
@@ -31,7 +31,10 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://postgres:postgres@postgres:5432/ledgerlens}
+      # Use the bundled pgvector Postgres by default; the app's own DATABASE_URL
+      # in .env (which may point at an external host) does not leak into the
+      # containerized stack. Override with COMPOSE_DATABASE_URL when needed.
+      DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql+psycopg://postgres:postgres@postgres:5432/ledgerlens}
     depends_on:
       postgres:
         condition: service_healthy
@@ -43,7 +46,7 @@ services:
     environment:
       APP_ENV: ${APP_ENV:-production}
       APP_DEBUG: "false"
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://postgres:postgres@postgres:5432/ledgerlens}
+      DATABASE_URL: ${COMPOSE_DATABASE_URL:-postgresql+psycopg://postgres:postgres@postgres:5432/ledgerlens}
       UPLOAD_DIRECTORY: /data/uploads
     volumes:
       - uploads:/data/uploads

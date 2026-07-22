@@ -6,6 +6,7 @@ shared declarative base to support autogenerate.
 """
 
 import asyncio
+import sys
 from logging.config import fileConfig
 
 from alembic import context
@@ -18,6 +19,12 @@ from app.database.base import Base
 
 # Import models here so that Alembic autogenerate can detect them.
 import app.models  # noqa: E402, F401
+
+# On Windows the default asyncio proactor loop is incompatible with psycopg's
+# async mode; select the selector loop so migrations run locally. This is a
+# no-op on Linux/macOS (including the Docker image and CI).
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 config = context.config
 
