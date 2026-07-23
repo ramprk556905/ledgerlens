@@ -28,6 +28,14 @@ class DocumentRepository:
         """Stage a new document for insertion (commit handled by the service)."""
         self.session.add(document)
 
+    async def delete(self, document: Document) -> None:
+        """Stage a document for deletion (commit handled by the service).
+
+        Child rows (pages, paragraphs, chunks, tables, table summaries) are
+        removed by the database's ``ON DELETE CASCADE`` foreign keys.
+        """
+        await self.session.delete(document)
+
     async def list_documents(
         self,
         *,

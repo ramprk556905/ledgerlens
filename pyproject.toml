@@ -16,6 +16,10 @@ dependencies = [
     "python-multipart>=0.0.9",
     "pymupdf>=1.24",
     "pdfplumber>=0.11",
+    # OpenAI SDK backing the default embedding, answer, and table-summary
+    # providers. Pinned to v1.x to match the client code (OpenAI(),
+    # embeddings.create, chat.completions.create with response_format).
+    "openai>=1.40,<2",
 ]
 
 [project.optional-dependencies]

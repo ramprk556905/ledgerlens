@@ -57,3 +57,64 @@ async def test_get_missing_document_raises_404(session_factory, upload_dir):
 
     assert exc.value.code == "DOCUMENT_NOT_FOUND"
     assert exc.value.status_code == 404
+
+
+async def test_delete_document_removes_row_and_file(
+    session_factory, upload_dir, make_upload, pdf_bytes
+):
+    """Deleting a document should remove its database row and stored file."""
+    from app.config import get_settings
+
+    settings = get_settings()
+    async with session_factory() as session:
+        service = DocumentService(session, settings)
+        document = await service.upload_document(make_upload(pdf_bytes, filename="a.pdf"))
+        document_id = document.id
+
+    assert len(list(Path(upload_dir).iterdir())) == 1
+
+    async with session_factory() as session:
+        service = DocumentService(session, settings)
+        await service.delete_document(document_id)
+
+    assert len(list(Path(upload_dir).iterdir())) == 0
+
+    async with session_factory() as session:
+        service = DocumentService(session, settings)
+        with pytest.raises(AppException) as exc:
+            await service.get_document(document_id)
+    assert exc.value.code == "DOCUMENT_NOT_FOUND"
+
+
+async def test_delete_document_allows_reupload_of_same_file(
+    session_factory, upload_dir, make_upload, pdf_bytes
+):
+    """Deleting a document should free its file hash for a fresh re-upload."""
+    from app.config import get_settings
+
+    settings = get_settings()
+    async with session_factory() as session:
+        service = DocumentService(session, settings)
+        document = await service.upload_document(make_upload(pdf_bytes, filename="a.pdf"))
+        await service.delete_document(document.id)
+
+    async with session_factory() as session:
+        service = DocumentService(session, settings)
+        reuploaded = await service.upload_document(make_upload(pdf_bytes, filename="a.pdf"))
+
+    assert reuploaded.id is not None
+    assert len(list(Path(upload_dir).iterdir())) == 1
+
+
+async def test_delete_missing_document_raises_404(session_factory, upload_dir):
+    """Deleting an unknown document ID should raise DOCUMENT_NOT_FOUND."""
+    from app.config import get_settings
+
+    settings = get_settings()
+    async with session_factory() as session:
+        service = DocumentService(session, settings)
+        with pytest.raises(AppException) as exc:
+            await service.delete_document(uuid4())
+
+    assert exc.value.code == "DOCUMENT_NOT_FOUND"
+    assert exc.value.status_code == 404

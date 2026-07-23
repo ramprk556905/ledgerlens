@@ -43,11 +43,11 @@ tests/               # unit + integration tests
    pip install -e ".[dev]"
    ```
 
-2. Copy the environment template and adjust values as needed:
-
-   ```bash
-   cp .env.example .env
-   ```
+2. Create a `.env` file in the project root with your configuration (see
+   `app/config.py` for every supported field and its default, and the
+   "Configuration" section below for the most commonly tuned variables). At a
+   minimum, set `DATABASE_URL` and, if you want AI-backed search/answering,
+   `OPENAI_API_KEY`.
 
    Never commit `.env` — it is ignored by git.
 
@@ -1094,9 +1094,10 @@ Computes Recall@5/@10, MRR, and table-retrieval accuracy. See
 
 ## Configuration
 
-All configuration is environment-driven. See `.env.example` for the complete
-list of supported variables (application, database, uploads, embeddings, LLM,
-chunking, and search weights). No secrets, URLs, or paths are hardcoded.
+All configuration is environment-driven. See `app/config.py` for the complete
+list of supported variables and their defaults (application, database,
+uploads, embeddings, LLM, chunking, and search weights). No secrets, URLs, or
+paths are hardcoded.
 
 Chunking variables: `CHUNK_TARGET_TOKENS`, `CHUNK_OVERLAP_TOKENS`,
 `CHUNK_MAX_TOKENS`, `CHUNK_MIN_TOKENS`, `CHUNK_TOKENIZER`,

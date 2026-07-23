@@ -175,6 +175,15 @@ async def get_document(
     return DocumentResponse.model_validate(document)
 
 
+@router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_document(
+    document_id: UUID,
+    service: DocumentService = Depends(get_document_service),
+) -> None:
+    """Delete a document, its derived data, and its stored file."""
+    await service.delete_document(document_id)
+
+
 @router.post("/{document_id}/process", response_model=ProcessingResponse)
 async def process_document(
     document_id: UUID,

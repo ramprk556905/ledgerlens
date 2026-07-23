@@ -13,7 +13,8 @@ LedgerLens is a single-service FastAPI application backed by PostgreSQL with the
 
 ## 2. Environment configuration
 
-Copy `.env.example` to `.env` and set production values. Key production settings:
+Create a `.env` file (see `app/config.py` for every supported field) and set
+production values. Key production settings:
 
 ```
 APP_ENV=production

@@ -16,8 +16,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """Strongly-typed application settings.
 
-    All fields map to environment variables (case-insensitive). See
-    ``.env.example`` for the full list of supported variables.
+    All fields map to environment variables (case-insensitive) and may also be
+    set via a ``.env`` file in the project root.
     """
 
     model_config = SettingsConfigDict(
