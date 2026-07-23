@@ -27,6 +27,10 @@ os.environ.setdefault(
 )
 os.environ.setdefault("APP_ENV", "test")
 os.environ.setdefault("APP_DEBUG", "false")
+# Environment variables take precedence over the .env file in pydantic-settings,
+# so this keeps provider-backed clients disabled by default even when a
+# developer's local .env configures a real key.
+os.environ.setdefault("OPENAI_API_KEY", "")
 
 
 @pytest.fixture()
