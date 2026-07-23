@@ -112,6 +112,25 @@ class DocumentService:
             )
         return document
 
+    async def delete_document(self, document_id: UUID) -> None:
+        """Delete a document, its derived data, and its stored file.
+
+        Database child rows (pages, paragraphs, chunks, tables, table
+        summaries) are removed via ``ON DELETE CASCADE``. The stored PDF is
+        removed on a best-effort basis after the database commit succeeds, so
+        a file-system failure never leaves an orphaned, uncommitted delete.
+
+        Raises:
+            AppException: ``DOCUMENT_NOT_FOUND`` (404) if the document does
+                not exist.
+        """
+        document = await self.get_document(document_id)
+        file_path = Path(document.file_path)
+        await self.repository.delete(document)
+        await self.session.commit()
+        self._safe_delete(file_path)
+        logger.info("Document deleted: id=%s", document_id)
+
     async def list_documents(
         self,
         *,

@@ -136,3 +136,35 @@ async def test_get_document_invalid_uuid_returns_422(api_client):
     """A malformed UUID path parameter should fail validation with 422."""
     response = await api_client.get(f"{LIST_URL}/not-a-uuid")
     assert response.status_code == 422
+
+
+async def test_delete_document_returns_204_and_removes_it(api_client, pdf_bytes):
+    """Deleting a document should return 204 and make it unavailable afterward."""
+    upload = await _upload(api_client, pdf_bytes, filename="to-delete.pdf")
+    document_id = upload.json()["id"]
+
+    response = await api_client.delete(f"{LIST_URL}/{document_id}")
+    assert response.status_code == 204
+    assert response.content == b""
+
+    follow_up = await api_client.get(f"{LIST_URL}/{document_id}")
+    assert follow_up.status_code == 404
+
+
+async def test_delete_document_allows_reupload(api_client, pdf_bytes):
+    """After deleting a document, uploading the same file again should succeed."""
+    first = await _upload(api_client, pdf_bytes, filename="original.pdf")
+    document_id = first.json()["id"]
+
+    await api_client.delete(f"{LIST_URL}/{document_id}")
+
+    reupload = await _upload(api_client, pdf_bytes, filename="original.pdf")
+    assert reupload.status_code == 201
+    assert reupload.json()["id"] != document_id
+
+
+async def test_delete_unknown_document_returns_404(api_client):
+    """Deleting an unknown UUID should return 404 DOCUMENT_NOT_FOUND."""
+    response = await api_client.delete(f"{LIST_URL}/{uuid4()}")
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "DOCUMENT_NOT_FOUND"
